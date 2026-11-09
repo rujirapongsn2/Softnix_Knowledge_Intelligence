@@ -48,6 +48,7 @@
 .template-form { display: grid; gap: .8rem; margin-top: .9rem; border: 1px solid var(--color-border); border-radius: 12px; padding: 1rem; background: var(--color-background); }
 .template-field-builder { display: grid; gap: .6rem; }
 .template-field-actions { display: inline-flex; gap: .4rem; align-items: center; }
+.template-field-add-end { display: flex; justify-content: flex-start; }
 .template-field-builder > div:first-child { display: flex; justify-content: space-between; align-items: center; }
 .template-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(110px, .85fr) max-content; align-items: end; gap: .65rem; padding: .7rem; border-radius: 10px; background: #f9fafb; }
 .template-field-control { min-width: 0; }

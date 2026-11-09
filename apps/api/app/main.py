@@ -820,10 +820,11 @@ def get_document_templates(kb_id: str, include_inactive: bool = False, user: Use
     return list_templates(db, kb_id, include_inactive=include_inactive)
 
 
-def metadata_export_response(export: dict, filename: str) -> JSONResponse:
+def metadata_export_response(export: dict, filename: str) -> Response:
     # filename= for clients that ignore RFC 5987's filename*; it cannot carry a Thai name.
     ascii_name = filename if filename.isascii() and filename.isprintable() and '"' not in filename else "metadata.json"
-    return JSONResponse(export, headers={
+    # The file is for people to read, so it is indented and keeps Thai text as written.
+    return Response(json.dumps(export, ensure_ascii=False, allow_nan=False, indent=2) + "\n", media_type="application/json", headers={
         "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"})
 
 
@@ -1395,14 +1396,8 @@ def update_document_metadata(document_id: str, payload: DocumentMetadataUpdate, 
         doc.published_at = payload.published_at
     if payload.values is not None:
         try:
-            # Keep existing documents editable even after an administrator retires
-            # their custom template. The field snapshot is part of the document's
-            # provenance; resolving the live template is only needed for legacy
-            # documents created before snapshots were introduced.
+            # The field snapshot keeps a document editable after its custom template is retired.
             fields = doc.metadata_template_fields or []
-            if not fields and doc.metadata_template_name is None:
-                template = resolve_template(db, doc.knowledge_base_id, doc.metadata_template_id, doc.document_type)
-                fields = template.get("fields") or []
             previous = doc.document_metadata or {}
             doc.document_metadata = validate_metadata_values(fields, payload.values, allow_extraction_pending=True)
             observations = dict(doc.metadata_observations or {})

@@ -107,6 +107,9 @@ def test_document_export_holds_only_that_document_and_its_type():
     disposition = response.headers["content-disposition"]
     assert disposition.startswith('attachment; filename="metadata.json";')
     assert unquote(disposition.split("''", 1)[1]) == "metadata-บันทึก ภายใน.json"
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.text.startswith('{\n  "schema_version": ')  # one key per line, for a person to read
+    assert '"topic": "งบประมาณ"' in response.text  # Thai as written, not \u escapes
     export = response.json()
     assert export["scope"] == "document"
     assert [(item["id"], item["version"], item["is_current"]) for item in export["document_types"]] == [(template["id"], 1, True)]
@@ -134,3 +137,70 @@ def test_document_export_without_a_usable_filename_is_named_after_the_document()
     names = {document_id: unquote(test_client.get(f"/api/v1/documents/{document_id}/metadata-export")
                                   .headers["content-disposition"].split("''", 1)[1]) for document_id in (dotted, unnamed)}
     assert names == {dotted: "metadata-env.json", unnamed: f"metadata-{unnamed}.json"}
+
+
+def test_a_document_from_before_field_snapshots_can_be_edited_and_exported_after_the_backfill():
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    test_client = next(client())
+    kb = _kb(test_client, "Export Legacy")
+    document_id = _upload(test_client, kb, "มาตรา ๕๖.txt", "system:legal", {})
+    with SessionLocal() as db:
+        document = db.get(Document, document_id)
+        document.metadata_template_id = document.metadata_template_name = document.metadata_template_version = None
+        document.metadata_template_fields = []
+        db.commit()
+    edit = {"revision": 0, "field_key": "issuer", "action": "set", "value": "กรมที่ดิน"}
+    assert test_client.post(f"/api/v1/documents/{document_id}/metadata-review", json=edit).status_code == 400
+
+    spec = importlib.util.spec_from_file_location("snapshots", Path(__file__).parents[1] / "migrations/versions/0045_backfill_template_snapshots.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with SessionLocal() as db:
+        migration.op = Operations(MigrationContext.configure(db.connection()))
+        migration.upgrade()
+        db.commit()
+
+    assert test_client.post(f"/api/v1/documents/{document_id}/metadata-review", json=edit).status_code == 200
+    assert test_client.post(f"/api/v1/documents/{document_id}/metadata-review",
+                            json={**edit, "revision": 1, "field_key": "effective_date", "value": "2026-01-01"}).status_code == 200
+    export = test_client.get(f"/api/v1/documents/{document_id}/metadata-export").json()
+    assert export["documents"][0]["metadata"] == {"issuer": "กรมที่ดิน", "effective_date": "2026-01-01"}
+    assert export["documents"][0]["document_type"] == {"id": "system:legal", "version": 1}
+    assert [field["key"] for field in export["document_types"][0]["fields"]] == ["issuer", "effective_date"]
+
+
+def test_a_document_created_without_a_type_gets_its_profile_fields():
+    from app.ingest_text import create_text_document_job
+    kb = _kb(next(client()), "Export No Type")
+    with SessionLocal() as db:
+        document, _ = create_text_document_job(db, kb["id"], "smoke", f"เนื้อหา {uuid.uuid4().hex}", "legal")
+        assert (document.metadata_template_id, document.metadata_template_name) == ("system:legal", "Legal document")
+        assert [field["key"] for field in document.metadata_template_fields] == ["issuer", "effective_date"]
+
+
+def test_the_backfill_fills_only_what_a_snapshot_is_missing():
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+    spec = importlib.util.spec_from_file_location("snapshots", Path(__file__).parents[1] / "migrations/versions/0045_backfill_template_snapshots.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with create_engine("sqlite://").begin() as connection:
+        connection.execute(text("CREATE TABLE documents (id TEXT, document_type TEXT, metadata_template_id TEXT, metadata_template_name TEXT,"
+                                " metadata_template_version INTEGER, metadata_template_fields JSON)"))
+        connection.execute(text("CREATE TABLE document_metadata_templates (id TEXT, name TEXT, version INTEGER, base_document_type TEXT, fields JSON, custom_fields JSON)"))
+        connection.execute(text("INSERT INTO documents VALUES ('gone', 'legal', 'deleted-custom-type', NULL, NULL, '[]'),"
+                                " ('named', 'legal', 'system:legal', 'Legal document', 1, '[]'),"
+                                " ('kept', 'legal', NULL, NULL, NULL, '[{\"key\": \"old\", \"label\": \"Old\"}]')"))
+        migration.op = Operations(MigrationContext.configure(connection))
+        migration.upgrade()
+        rows = {row[0]: (row[1], row[2], [field["key"] for field in json.loads(row[3])]) for row in connection.execute(
+            text("SELECT id, metadata_template_id, metadata_template_name, metadata_template_fields FROM documents"))}
+        assert rows == {"gone": ("deleted-custom-type", "Legal document", ["issuer", "effective_date"]),
+                        "named": ("system:legal", "Legal document", ["issuer", "effective_date"]),
+                        "kept": ("system:legal", "Legal document", ["old"])}

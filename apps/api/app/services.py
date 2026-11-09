@@ -26,7 +26,7 @@ from .graph_store import Neo4jGraphStore
 from .legal_registry import AUTHORITY_LEVELS, classify_kind, normalize_family_key, parse_provision_refs, parse_thai_date, provision_number_matches, resolve_instrument_statuses
 from .legal_resolver import resolve_legal_context
 from .legal_corpus import parse_legal_corpus_metadata
-from .document_templates import LIST_FIELD_TYPES, metadata_search_text, normalize_field_definitions
+from .document_templates import LIST_FIELD_TYPES, metadata_search_text, normalize_field_definitions, resolve_template
 from .metadata_search import apply_typed_predicates, decorate_sources, metadata_coverage, predicate_coverage
 from .legal_edits import keep_manual_edits
 from .metadata_extraction import process_metadata_job, queue_metadata_extraction, trust_of, usable_values
@@ -2115,6 +2115,8 @@ def create_document_job(db: Session, knowledge_base_id: str, upload, title: str 
                         reference_pdf=None, reference_file=None, external_id: str | None = None) -> tuple[Document, ProcessingJob]:
     if document_type not in DOCUMENT_TYPES:
         raise ValueError("DOCUMENT_TYPE_INVALID")
+    # Without a field snapshot the document's fields could not be reviewed or exported.
+    metadata_template = metadata_template or resolve_template(db, knowledge_base_id, None, document_type)
     if reference_pdf is not None and reference_file is not None:
         raise ValueError("REFERENCE_FILE_CONFLICT")
     external_id = normalize_external_id(external_id)
@@ -2134,15 +2136,15 @@ def create_document_job(db: Session, knowledge_base_id: str, upload, title: str 
         except Exception:
             Path(path).unlink(missing_ok=True)
             raise
-    fields = normalize_field_definitions((metadata_template or {}).get("fields") or [])
+    fields = normalize_field_definitions(metadata_template.get("fields") or [])
     values = document_metadata or {}
     doc = Document(knowledge_base_id=knowledge_base_id, external_id=external_id, original_filename=upload.filename or stored,
                    stored_filename=stored, storage_path=path, file_size=size, checksum_sha256=checksum,
                    mime_type=mime, title=title or Path(upload.filename or stored).stem,
                    document_type=document_type, published_at=published_at, status="queued",
-                   metadata_template_id=(metadata_template or {}).get("id"),
-                   metadata_template_name=(metadata_template or {}).get("name"),
-                   metadata_template_version=(metadata_template or {}).get("version"),
+                   metadata_template_id=metadata_template.get("id"),
+                   metadata_template_name=metadata_template.get("name"),
+                   metadata_template_version=metadata_template.get("version"),
                    metadata_template_fields=fields,
                    document_metadata=values,
                    metadata_search_text=metadata_search_text(fields, values),

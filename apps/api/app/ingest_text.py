@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
+from .document_templates import normalize_field_definitions, resolve_template
 from .models import Document, ProcessingJob
 
 MAX_TEXT_BYTES = 20 * 1024 * 1024  # 20 MB of text is far beyond any sane document
@@ -58,6 +59,7 @@ def create_text_document_job(db: Session, knowledge_base_id: str, title: str, te
 
     if document_type not in DOCUMENT_TYPES:
         raise ValueError("DOCUMENT_TYPE_INVALID")
+    metadata_template = metadata_template or resolve_template(db, knowledge_base_id, None, document_type)
     if not text.strip():
         raise ValueError("TEXT_EMPTY")
     if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
@@ -87,16 +89,16 @@ def create_text_document_job(db: Session, knowledge_base_id: str, title: str, te
         mime_type="text/markdown", checksum_sha256=checksum,
         title=title or f"{_safe_stem(title)}.md",
         document_type=document_type, published_at=published_at,
-        metadata_template_id=(metadata_template or {}).get("id"),
-        metadata_template_name=(metadata_template or {}).get("name"),
-        metadata_template_version=(metadata_template or {}).get("version"),
-        metadata_template_fields=(metadata_template or {}).get("fields", []),
+        metadata_template_id=metadata_template.get("id"),
+        metadata_template_name=metadata_template.get("name"),
+        metadata_template_version=metadata_template.get("version"),
+        metadata_template_fields=normalize_field_definitions(metadata_template.get("fields")),
         document_metadata=document_metadata or {},
     )
     if document_metadata:
         from .services import metadata_search_text
         doc.metadata_search_text = metadata_search_text(
-            (metadata_template or {}).get("fields", []), document_metadata
+            metadata_template.get("fields", []), document_metadata
         )
     db.add(doc)
     try:

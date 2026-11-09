@@ -32,6 +32,9 @@ services:
       <<: *ski-db-env
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       LOG_QUERY_TEXT: "false"
+      # API sessions only: Postgres ends a session idle inside a transaction for 5 min. Workers keep the
+      # server default because a job may hold a transaction across a long provider call.
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: "300000"
     volumes: [files:/data/files]
     depends_on:
       migrate: {condition: service_completed_successfully}

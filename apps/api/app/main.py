@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -13,6 +14,7 @@ import uuid
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 import httpx
 import redis
 from sqlalchemy import func, or_, text
@@ -21,7 +23,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .audit import record_audit, record_mcp_error_trace, record_retrieval_execution
 from .audit_logs import document_audit_page
-from .db import Base, engine, get_db, SessionLocal
+from .db import Base, engine, get_db, RequestLogSessionLocal, SessionLocal
 from .graph_store import Neo4jGraphStore
 from .legal_registry import provision_number_matches, resolve_instrument_statuses
 from .graph_retirement import delete_entity_with_edges, retire_relationship
@@ -49,6 +51,8 @@ from .error_timeline import RANGES as TIMELINE_RANGES, error_timeline
 from .ingest_contract import INGEST_MAX_BATCH_FILES, LIST_MAX_LIMIT, LOOKUP_MAX_ITEMS, error_catalog, error_code_info, limits_view, queue_view, waiting_view
 from .services import DEFAULT_RETRIEVAL_CONFIG, DocumentExists, analyze_impact, apply_answer_reference_contract, build_document_inventory_result, build_query_result, build_retrieval_plan, create_document_job, create_entity, create_relationship, enrich_sources_with_file_links, entity_graph, process_next_job, public_document_base_url, queue_embedding_reindex, reference_file_available, reference_pdf_available, refresh_saved_answer_citations, resolve_entity, sanitize_source_reference_urls, sync_document_metadata_graph, sync_document_metadata_values, sync_legal_document_graph, sync_legal_instrument_relation_review, sync_lightrag_document_graph
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI(title="Softnix Knowledge Intelligence Platform", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8080", "http://localhost:8081"], allow_credentials=True,
                    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"])
@@ -70,8 +74,9 @@ def record_request_transaction(request: Request, request_id: str, status_code: i
     auth_type = ("ingest_token" if path.startswith("/api/v1/ingest") else "mcp_token") if bearer else (
         "admin_session" if "skip_access" in request.cookies else "anonymous"
     )
-    db = SessionLocal()
+    db = None
     try:
+        db = RequestLogSessionLocal()
         record_audit(db, REQUEST_TRANSACTION_ACTION, target_type="http_request", target_id=request_id, metadata={
             "request_id": request_id,
             "method": request.method,
@@ -83,9 +88,19 @@ def record_request_transaction(request: Request, request_id: str, status_code: i
         db.commit()
     except Exception:
         # Observability must never change a successful request into an error.
-        db.rollback()
+        if db is not None:
+            db.rollback()
     finally:
-        db.close()
+        if db is not None:
+            db.close()
+
+
+async def _log_request_transaction(request: Request, request_id: str, status_code: int, duration_seconds: float) -> None:
+    """Write the request-log row off the event loop; a failure there (log pool exhausted, timeout) is only a warning."""
+    try:
+        await run_in_threadpool(record_request_transaction, request, request_id, status_code, duration_seconds)
+    except Exception as exc:
+        logger.warning("request log not written: %s", type(exc).__name__, extra={"request_id": request_id})
 
 
 @app.middleware("http")
@@ -99,11 +114,11 @@ async def request_observability(request: Request, call_next):
     except Exception:
         duration = now() - started
         metrics.observe(request.method, request.url.path, 500, duration)
-        record_request_transaction(request, request_id, 500, duration)
+        await _log_request_transaction(request, request_id, 500, duration)
         raise
     duration = now() - started
     metrics.observe(request.method, request.url.path, response.status_code, duration)
-    record_request_transaction(request, request_id, response.status_code, duration)
+    await _log_request_transaction(request, request_id, response.status_code, duration)
     response.headers["X-Request-ID"] = request_id
     return response
 

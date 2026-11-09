@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_secret_key: str = "development-only-change-me"
     database_url: str = "sqlite:///./data/skip.db"
+    # Seconds a request waits for a pooled connection before failing, and the Postgres
+    # idle_in_transaction_session_timeout in ms for this process's sessions (0 leaves the server default).
+    db_pool_timeout_seconds: int = 10
+    db_idle_in_transaction_timeout_ms: int = 0
     redis_url: str = ""
     file_storage_path: str = "./data/files"
     max_file_size_mb: int = 100

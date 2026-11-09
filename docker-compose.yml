@@ -22,6 +22,9 @@ services:
       NEO4J_HTTP_URL: http://neo4j:7474
       NEO4J_USERNAME: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change-me-now}
+      # API sessions only: a session idle inside a transaction for 5 min is ended by Postgres. Workers keep
+      # the server default because a job may hold a transaction across a long provider call.
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: "300000"
     volumes: [files:/data/files]
     depends_on:
       migrate: {condition: service_completed_successfully}

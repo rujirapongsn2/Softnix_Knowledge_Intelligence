@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from app.retrieval import LightRAGRetrievalEngine, RetrievalEngineError
 
@@ -82,6 +83,22 @@ def test_lightrag_adapter_reads_processing_track_status():
     assert track["error"] is None
 
 
+SOURCE_EXISTS = {"detail": "Document storage already contains 'softnix-kb=kb-1__doc=doc-1__Architecture' (Status: processed)."}
+
+
+def _paged(rows, page_size=2):
+    """Answer POST /documents/paginated like LightRAG: one page of ``page_size`` rows at a time."""
+    def respond(request: httpx.Request):
+        page = json.loads(request.content)["page"]
+        chunk = rows[(page - 1) * page_size:page * page_size]
+        return httpx.Response(200, json={"documents": chunk, "pagination": {"page": page, "has_next": page * page_size < len(rows)}})
+    return respond
+
+
+def _other(n):
+    return {"id": f"remote-other-{n}", "status": "processed", "file_path": f"softnix-kb=kb-1__doc=other-{n}__Other"}
+
+
 def test_lightrag_adapter_replaces_failed_source_before_retrying():
     calls = []
     failed = {"id": "remote-1", "status": "failed", "file_path": "softnix-kb=kb-1__doc=doc-1__Architecture"}
@@ -90,11 +107,11 @@ def test_lightrag_adapter_replaces_failed_source_before_retrying():
         calls.append((request.method, request.url.path))
         if request.method == "POST" and request.url.path == "/documents/text":
             if calls.count(("POST", "/documents/text")) == 1:
-                return httpx.Response(409, json={"detail": "already exists"})
+                return httpx.Response(409, json=SOURCE_EXISTS)
             return httpx.Response(202, json={"track_id": "track-2"})
-        if request.method == "GET" and request.url.path == "/documents":
+        if request.url.path == "/documents/paginated":
             # The source disappears after the delete request.
-            return httpx.Response(200, json={"statuses": {"failed": [] if ("DELETE", "/documents/delete_document") in calls else [failed]}})
+            return _paged([] if ("DELETE", "/documents/delete_document") in calls else [failed])(request)
         if request.method == "DELETE" and request.url.path == "/documents/delete_document":
             return httpx.Response(200, json={"status": "deletion_started"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
@@ -102,32 +119,73 @@ def test_lightrag_adapter_replaces_failed_source_before_retrying():
     engine = LightRAGRetrievalEngine(base_url="http://lightrag.test", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert engine.ingest("doc-1", "kb-1", "evidence", "Architecture") == "track-2"
     assert calls == [
-        ("POST", "/documents/text"), ("GET", "/documents"),
-        ("DELETE", "/documents/delete_document"), ("GET", "/documents"),
+        ("POST", "/documents/text"), ("POST", "/documents/paginated"),
+        ("DELETE", "/documents/delete_document"), ("POST", "/documents/paginated"),
         ("POST", "/documents/text"),
     ]
 
 
-def test_lightrag_adapter_reuses_processed_source_after_worker_retry():
-    calls = []
-    processed = {
-        "id": "remote-1",
-        "status": "processed",
-        "track_id": "track-existing",
-        "file_path": "softnix-kb=kb-1__doc=doc-1__Architecture",
-    }
+def test_lightrag_adapter_reuses_processed_source_beyond_the_first_page():
+    # GET /documents stops at 1000 sources; a document listed after them must still be found and reused.
+    processed = {"id": "remote-1", "status": "processed", "track_id": "track-existing",
+                 "file_path": "softnix-kb=kb-1__doc=doc-1__Architecture"}
+    listing = _paged([_other(1), _other(2), _other(3), _other(4), processed])
+    pages = []
 
     def handler(request: httpx.Request):
-        calls.append((request.method, request.url.path))
         if request.method == "POST" and request.url.path == "/documents/text":
-            return httpx.Response(409, json={"detail": "already exists"})
-        if request.method == "GET" and request.url.path == "/documents":
-            return httpx.Response(200, json={"statuses": {"processed": [processed]}})
+            return httpx.Response(409, json=SOURCE_EXISTS)
+        if request.url.path == "/documents/paginated":
+            pages.append(json.loads(request.content)["page"])
+            return listing(request)
         raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
 
     engine = LightRAGRetrievalEngine(base_url="http://lightrag.test", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert engine.ingest("doc-1", "kb-1", "evidence", "Architecture") == "track-existing"
-    assert calls == [("POST", "/documents/text"), ("GET", "/documents")]
+    assert pages == [1, 2, 3]
+
+
+def test_lightrag_adapter_delete_waits_until_the_source_leaves_every_page():
+    target = {"id": "remote-1", "status": "processed", "file_path": "softnix-kb=kb-1__doc=doc-1__Architecture"}
+    listings = []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/documents/delete_document":
+            return httpx.Response(200, json={"status": "deletion_started"})
+        if request.url.path == "/documents/paginated":
+            if json.loads(request.content)["page"] == 1:
+                listings.append(1)
+            # Still listed on the second page at the first look, gone at the second.
+            return _paged([_other(1), _other(2)] + ([target] if len(listings) == 1 else []))(request)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
+
+    engine = LightRAGRetrievalEngine(base_url="http://lightrag.test", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    engine.delete_remote_document("remote-1")
+    assert len(listings) == 2
+
+
+def test_lightrag_adapter_keeps_a_busy_pipeline_apart_from_an_existing_source():
+    def handler(request: httpx.Request):
+        if request.url.path == "/documents/text":
+            return httpx.Response(409, json={"detail": "Pipeline is busy"})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
+
+    engine = LightRAGRetrievalEngine(base_url="http://lightrag.test", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(RetrievalEngineError, match="RETRIEVAL_ENGINE_BUSY"):
+        engine.ingest("doc-1", "kb-1", "evidence", "Architecture")
+
+
+def test_lightrag_adapter_reports_an_existing_source_it_cannot_list():
+    def handler(request: httpx.Request):
+        if request.url.path == "/documents/text":
+            return httpx.Response(409, json=SOURCE_EXISTS)
+        if request.url.path == "/documents/paginated":
+            return _paged([_other(1)])(request)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
+
+    engine = LightRAGRetrievalEngine(base_url="http://lightrag.test", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(RetrievalEngineError, match="RETRIEVAL_ENGINE_SOURCE_EXISTS"):
+        engine.ingest("doc-1", "kb-1", "evidence", "Architecture")
 
 
 def test_lightrag_adapter_requires_single_workspace():

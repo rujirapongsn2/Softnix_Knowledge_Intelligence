@@ -160,7 +160,7 @@ class _LeftoverEngine:
     def ingest(self, document_id, knowledge_base_id, text, title):
         self.ingests += 1
         if self.statuses[0] in ("pending", "processing"):
-            raise services.RetrievalEngineError("RETRIEVAL_ENGINE_BUSY", "HTTP 409: Document storage already contains it")
+            raise services.RetrievalEngineError("RETRIEVAL_ENGINE_SOURCE_EXISTS", "HTTP 409: Document storage already contains it")
         # engine.ingest reuses a processed record's track and replaces a failed one.
         return self.finished_track
 
@@ -195,8 +195,8 @@ def test_a_failed_record_that_lightrag_will_not_delete_yet_is_waited_for(monkeyp
     assert engine.ingests == 5, "asked again after each busy refusal instead of failing the document"
 
 
-def test_a_busy_engine_without_a_record_of_this_document_is_still_busy():
-    with SessionLocal() as db, pytest.raises(services.RetrievalEngineError, match="RETRIEVAL_ENGINE_BUSY"):
+def test_an_existing_source_the_engine_cannot_list_is_not_waited_for():
+    with SessionLocal() as db, pytest.raises(services.RetrievalEngineError, match="RETRIEVAL_ENGINE_SOURCE_EXISTS"):
         engine = _LeftoverEngine(["processing"])
         engine.find_document = lambda *_args: None
         services._ingest_after_own_attempt(engine, _doc(db), "body", "t")

@@ -86,6 +86,7 @@ ERROR_CODES: dict[str, ErrorCode] = {
     "RETRIEVAL_ENGINE_UNAVAILABLE": _processing("wait", "The search index could not be reached; retried for up to about 27 minutes.", True),
     "RETRIEVAL_ENGINE_TIMEOUT": _processing("wait", "The search index stopped making progress on the document; retried.", True),
     "RETRIEVAL_ENGINE_REJECTED": _processing("wait", "The search index refused the document; retried, then failed.", True),
+    "RETRIEVAL_ENGINE_SOURCE_EXISTS": _processing("wait", "The search index still holds an earlier copy of this document; retried, then failed.", True),
     "RETRIEVAL_ENGINE_DUPLICATE": _processing("skip", "The same text is already indexed in this Knowledge Base."),
     "LLM_UNAVAILABLE": _processing("wait", "The AI provider did not answer; retried for about half an hour.", True),
     "EMBEDDING_UNAVAILABLE": _processing("wait", "The embedding server did not answer; retried for about half an hour.", True),

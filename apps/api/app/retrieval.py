@@ -27,6 +27,8 @@ class RetrievalEngineError(RuntimeError):
 
 
 _DUPLICATE_MARKER = "identical content already exists"
+# LightRAG's 409 when the source label is already registered, unlike its 409 for a busy pipeline.
+_SOURCE_EXISTS_MARKER = "document storage already contains"
 _DUPLICATE_ORIGINAL = re.compile(r"Original doc_id:\s*([A-Za-z0-9_-]+)")
 
 
@@ -40,6 +42,7 @@ ENGINE_ERROR_MESSAGES = {
     "RETRIEVAL_ENGINE_REJECTED": "The retrieval engine rejected this document.",
     "RETRIEVAL_ENGINE_UNAVAILABLE": "The retrieval engine could not be reached.",
     "RETRIEVAL_ENGINE_BUSY": "The retrieval engine is busy.",
+    "RETRIEVAL_ENGINE_SOURCE_EXISTS": "The retrieval engine still holds an earlier copy of this document.",
     "RETRIEVAL_ENGINE_TIMEOUT": "The retrieval engine did not finish in time.",
 }
 
@@ -179,7 +182,8 @@ class LightRAGRetrievalEngine(RetrievalEngine):
         except httpx.HTTPStatusError as exc:
             detail = f"HTTP {exc.response.status_code} on {method} {path}: {exc.response.text[:300]}"
             if exc.response.status_code == 409:
-                raise RetrievalEngineError("RETRIEVAL_ENGINE_BUSY", detail) from exc
+                code = "RETRIEVAL_ENGINE_SOURCE_EXISTS" if _SOURCE_EXISTS_MARKER in exc.response.text.casefold() else "RETRIEVAL_ENGINE_BUSY"
+                raise RetrievalEngineError(code, detail) from exc
             raise RetrievalEngineError("RETRIEVAL_ENGINE_REJECTED", detail) from exc
         except httpx.HTTPError as exc:
             raise RetrievalEngineError("RETRIEVAL_ENGINE_UNAVAILABLE", f"{type(exc).__name__} on {method} {path}: {exc}") from exc
@@ -215,12 +219,10 @@ class LightRAGRetrievalEngine(RetrievalEngine):
         try:
             data = self._request("POST", "/documents/text", json=payload)
         except RuntimeError as exc:
-            if str(exc) != "RETRIEVAL_ENGINE_BUSY":
+            if str(exc) != "RETRIEVAL_ENGINE_SOURCE_EXISTS":
                 raise
-            # LightRAG returns 409 for both pipeline contention and a source
-            # that already exists. A failed source from an earlier attempt is
-            # safe to replace, while pending/processing sources must remain
-            # protected from duplicate ingestion.
+            # A failed source from an earlier attempt is safe to replace, while
+            # pending/processing sources must remain protected from duplicate ingestion.
             existing = self.find_document(document_id, knowledge_base_id)
             existing_status = str(existing.get("status") or "").lower() if existing else ""
             if existing_status == "processed":
@@ -260,21 +262,27 @@ class LightRAGRetrievalEngine(RetrievalEngine):
         ``knowledge_base_id``/``document_id`` are ``None`` for rows this platform
         did not create, so callers never touch foreign records.
         """
-        data = self._request("GET", "/documents")
-        statuses = data.get("statuses", {}) if isinstance(data, dict) else {}
         rows: list[dict[str, Any]] = []
-        for status, items in statuses.items():
-            if not isinstance(items, list):
-                continue
-            for row in items:
-                if not isinstance(row, dict):
-                    continue
-                identity = self._decode_source_label(str(row.get("file_path") or ""))
-                rows.append({**row, "status": str(row.get("status") or status).lower(),
-                             "knowledge_base_id": identity[0] if identity else None,
-                             "document_id": identity[1] if identity else None,
-                             "title": identity[2] if identity else None})
+        for row in self._all_remote_rows():
+            identity = self._decode_source_label(str(row.get("file_path") or ""))
+            rows.append({**row, "status": str(row.get("status") or "").lower(),
+                         "knowledge_base_id": identity[0] if identity else None,
+                         "document_id": identity[1] if identity else None,
+                         "title": identity[2] if identity else None})
         return rows
+
+    def _all_remote_rows(self) -> list[dict[str, Any]]:
+        # GET /documents returns at most 1000 sources, so a larger index is read page by page; sorting by id
+        # keeps the pages stable while LightRAG updates other records.
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            data = self._request("POST", "/documents/paginated", json={
+                "page": page, "page_size": 200, "sort_field": "id", "sort_direction": "asc"})
+            rows += [row for row in data.get("documents") or [] if isinstance(row, dict)]
+            if not (data.get("pagination") or {}).get("has_next"):
+                return rows
+            page += 1
 
     def get_remote_document(self, remote_document_id: str) -> dict[str, Any] | None:
         return next((row for row in self.list_remote_documents() if row.get("id") == remote_document_id), None)
@@ -293,13 +301,7 @@ class LightRAGRetrievalEngine(RetrievalEngine):
             raise RetrievalEngineError("RETRIEVAL_ENGINE_BUSY", "LightRAG refused the delete while its pipeline is busy.")
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
-            data = self._request("GET", "/documents")
-            statuses = data.get("statuses", {}) if isinstance(data, dict) else {}
-            if not any(
-                isinstance(row, dict) and row.get("id") == remote_document_id
-                for rows in statuses.values() if isinstance(rows, list)
-                for row in rows
-            ):
+            if self.get_remote_document(remote_document_id) is None:
                 return
             time.sleep(0.25)
         raise RuntimeError("RETRIEVAL_ENGINE_TIMEOUT")

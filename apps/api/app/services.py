@@ -2666,7 +2666,7 @@ def _ingest_after_own_attempt(engine: LightRAGRetrievalEngine, doc: Document, te
         try:
             return engine.ingest(doc.id, doc.knowledge_base_id, text, title)
         except RetrievalEngineError as exc:
-            if str(exc) != "RETRIEVAL_ENGINE_BUSY":
+            if str(exc) not in {"RETRIEVAL_ENGINE_BUSY", "RETRIEVAL_ENGINE_SOURCE_EXISTS"}:
                 raise
             record = engine.find_document(doc.id, doc.knowledge_base_id)
             status = str((record or {}).get("status") or "")
@@ -2844,7 +2844,7 @@ def _run_claimed_job(db: Session, job: ProcessingJob) -> bool:
         # The session may be unusable (failed flush, deadlock victim): start clean
         # before recording the failure.
         db.rollback()
-        code = (str(exc).partition(":")[0] if str(exc).startswith("OCR_CHAIN_FAILED") else str(exc)) if (str(exc).startswith("OCR_CHAIN_FAILED") or str(exc) in {"OCR_REQUIRED", "OCR_CHAIN_FAILED", "TEXT_EXTRACTION_EMPTY", "FILE_TYPE_NOT_SUPPORTED", "RETRIEVAL_ENGINE_UNAVAILABLE", "RETRIEVAL_ENGINE_REJECTED", "RETRIEVAL_ENGINE_DUPLICATE", "RETRIEVAL_ENGINE_BUDGET_EXHAUSTED", "RETRIEVAL_ENGINE_BUSY", "RETRIEVAL_ENGINE_TIMEOUT", "LLM_UNAVAILABLE", "LLM_AUTH_FAILED", "LLM_CREDITS_EXHAUSTED", "LLM_REQUEST_REJECTED", "EMBEDDING_NOT_CONFIGURED", "EMBEDDING_UNAVAILABLE", "EMBEDDING_AUTH_FAILED", "EMBEDDING_CREDITS_EXHAUSTED", "EMBEDDING_REQUEST_TOO_LARGE", "EMBEDDING_REQUEST_REJECTED", "EMBEDDING_INVALID_RESPONSE", "EMBEDDING_DIMENSION_MISMATCH", "LLM_INVALID_RESPONSE", "EXTERNAL_OCR_NOT_CONFIGURED", "EXTERNAL_OCR_UNAVAILABLE", "EXTERNAL_OCR_REJECTED", "EXTERNAL_OCR_TIMEOUT", "EXTERNAL_OCR_EMPTY_RESULT", "EXTERNAL_OCR_INVALID_RESPONSE"}) else "TEXT_EXTRACTION_FAILED"
+        code = (str(exc).partition(":")[0] if str(exc).startswith("OCR_CHAIN_FAILED") else str(exc)) if (str(exc).startswith("OCR_CHAIN_FAILED") or str(exc) in {"OCR_REQUIRED", "OCR_CHAIN_FAILED", "TEXT_EXTRACTION_EMPTY", "FILE_TYPE_NOT_SUPPORTED", "RETRIEVAL_ENGINE_UNAVAILABLE", "RETRIEVAL_ENGINE_REJECTED", "RETRIEVAL_ENGINE_DUPLICATE", "RETRIEVAL_ENGINE_BUDGET_EXHAUSTED", "RETRIEVAL_ENGINE_BUSY", "RETRIEVAL_ENGINE_SOURCE_EXISTS", "RETRIEVAL_ENGINE_TIMEOUT", "LLM_UNAVAILABLE", "LLM_AUTH_FAILED", "LLM_CREDITS_EXHAUSTED", "LLM_REQUEST_REJECTED", "EMBEDDING_NOT_CONFIGURED", "EMBEDDING_UNAVAILABLE", "EMBEDDING_AUTH_FAILED", "EMBEDDING_CREDITS_EXHAUSTED", "EMBEDDING_REQUEST_TOO_LARGE", "EMBEDDING_REQUEST_REJECTED", "EMBEDDING_INVALID_RESPONSE", "EMBEDDING_DIMENSION_MISMATCH", "LLM_INVALID_RESPONSE", "EXTERNAL_OCR_NOT_CONFIGURED", "EXTERNAL_OCR_UNAVAILABLE", "EXTERNAL_OCR_REJECTED", "EXTERNAL_OCR_TIMEOUT", "EXTERNAL_OCR_EMPTY_RESULT", "EXTERNAL_OCR_INVALID_RESPONSE"}) else "TEXT_EXTRACTION_FAILED"
         logger.exception("document processing failed", extra={"document_id": doc.id, "job_id": job.id, "error_code": code})
         if _abandon_if_deleted(db, job, doc):
             return True

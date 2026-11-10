@@ -1,3 +1,4 @@
+import json
 """Ghost remote records: duplicate resolution, orphan repair, purge retries and error detail."""
 import httpx
 import pytest
@@ -385,11 +386,15 @@ def test_a_duplicate_whose_id_contains_402_is_not_mistaken_for_budget_exhaustion
     assert classify_track_failure("Provider returned 402") == "RETRIEVAL_ENGINE_BUDGET_EXHAUSTED"
 
 
-def test_find_document_reports_the_status_of_the_group_the_row_was_listed_under():
-    label = "softnix-kb=kb-1__doc=doc-9__Title"
-    payload = {"statuses": {"failed": [{"id": "dup-1", "file_path": label}], "processed": [{"id": "doc-2", "file_path": "softnix-kb=kb-1__doc=doc-8__Other", "status": "PROCESSED"}]}}
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
-    engine = LightRAGRetrievalEngine(base_url="http://lightrag", client=httpx.Client(transport=transport))
+def test_find_document_reads_every_page_and_lowercases_the_status():
+    pages = {1: [{"id": "doc-2", "file_path": "softnix-kb=kb-1__doc=doc-8__Other", "status": "PROCESSED"}],
+             2: [{"id": "dup-1", "file_path": "softnix-kb=kb-1__doc=doc-9__Title", "status": "FAILED"}]}
+
+    def handler(request):
+        page = json.loads(request.content)["page"]
+        return httpx.Response(200, json={"documents": pages[page], "pagination": {"page": page, "has_next": page < len(pages)}})
+
+    engine = LightRAGRetrievalEngine(base_url="http://lightrag", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert engine.find_document("doc-9", "kb-1")["status"] == "failed"
     assert engine.find_document("doc-8", "kb-1")["status"] == "processed"
     assert engine.find_document("doc-7", "kb-1") is None

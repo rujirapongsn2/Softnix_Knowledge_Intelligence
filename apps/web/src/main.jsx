@@ -50,6 +50,16 @@ const WORKSPACE_VIEWS = new Set(["knowledge-bases", "documents", "search", "expl
 const ROLE_LEVEL = {user: 0, manager: 1, admin: 2};
 const isActiveProcessingJob = job => ["queued", "running"].includes(job?.status);
 const QUALITY_DIMENSIONS = ["content", "structure", "metadata", "retrieval", "citation", "graph"];
+const KB_QUALITY_STATUSES = ["ai_ready", "verified", "needs_review", "not_queryable"];
+
+function QualityDimensions({quality, t}) {
+  const weights = quality.dimension_weights || {};
+  return <div className="quality-dimensions">{QUALITY_DIMENSIONS.map(key => <div className="quality-dimension" key={key}>
+    <div><span>{t(`quality.dimension.${key}`)}</span><b>{quality.dimensions?.[key] ?? 0}</b></div>
+    <progress max="100" value={quality.dimensions?.[key] ?? 0}/>
+    <small>{weights[key] != null && <b>{t("quality.dimensionWeight", {weight: weights[key]})} · </b>}{t(`quality.dimensionHelp.${key}`)}</small>
+  </div>)}</div>;
+}
 
 
 // Workspace location is part of the browser address rather than transient UI
@@ -1596,15 +1606,10 @@ function KnowledgeBaseQualityDrawer({open, quality, loading, onClose, onOpenDocu
       {loading && !quality ? <p className="section-copy" role="status">{t("documents.loading")}</p> : quality?.document_count ? <div className="kb-quality-content">
         <section className="quality-summary kb-quality-summary">
           <div className={`quality-score quality-${quality.status}`} style={{"--quality-score": `${quality.score || 0}%`}}><strong>{quality.score ?? 0}</strong><span>/100</span></div>
-          <div><h3>{t(`quality.status.${quality.status}`)}</h3><p className="section-copy">{t("kbQuality.method", {count: quality.document_count})}</p></div>
+          <div><h3>{t(`quality.status.${quality.status}`)}</h3><p className="section-copy">{t("kbQuality.method", {count: quality.document_count})}</p><p className="kb-quality-refresh">{t("kbQuality.refresh", {date: new Date(quality.evaluated_at).toLocaleString()})}</p></div>
         </section>
-        <div className="kb-quality-status-counts">
-          <div><b>{statusCounts.ai_ready || 0}</b><span>{t("quality.status.ai_ready")}</span></div>
-          <div><b>{statusCounts.verified || 0}</b><span>{t("quality.status.verified")}</span></div>
-          <div><b>{statusCounts.needs_review || 0}</b><span>{t("quality.status.needs_review")}</span></div>
-          <div><b>{statusCounts.not_queryable || 0}</b><span>{t("quality.status.not_queryable")}</span></div>
-        </div>
-        <div className="quality-dimensions">{QUALITY_DIMENSIONS.map(key => <div className="quality-dimension" key={key}><div><span>{t(`quality.dimension.${key}`)}</span><b>{quality.dimensions?.[key] ?? 0}</b></div><progress max="100" value={quality.dimensions?.[key] ?? 0}/></div>)}</div>
+        <div className="kb-quality-status-counts">{KB_QUALITY_STATUSES.map(status => <div key={status}><b>{statusCounts[status] || 0}</b><span>{t(`quality.status.${status}`)}</span><small>{t(`quality.countHelp.${status}`)}</small></div>)}</div>
+        <QualityDimensions quality={quality} t={t}/>
         <section className="kb-quality-documents"><div className="section-title"><div><h3>{t("kbQuality.documents.title")}</h3><p>{t("kbQuality.documents.description")}</p></div></div><div className="kb-quality-document-list">{quality.documents.map(document => <button type="button" className="kb-quality-document" key={document.document_id} onClick={() => onOpenDocument(document)}><span className="kb-quality-document-main"><b>{document.title}</b><small>{t(`quality.status.${document.status}`)}{document.blockers.length ? ` · ${t("kbQuality.blockers", {count: document.blockers.length})}` : document.warnings.length ? ` · ${t("kbQuality.warnings", {count: document.warnings.length})}` : ""}</small></span><span className={`kb-quality-document-score quality-text-${document.status}`}>{document.score}<small>/100</small></span><span aria-hidden="true">→</span></button>)}</div>{quality.document_count > quality.document_limit && <div className="document-pagination"><Button label={t("common.previous")} variant="ghost" size="sm" isDisabled={loading || quality.document_offset === 0} onClick={() => onLoadPage(Math.max(0, quality.document_offset - quality.document_limit))}/><span>{quality.document_offset + 1}–{Math.min(quality.document_offset + quality.documents.length, quality.document_count)} / {quality.document_count}</span><Button label={t("common.next")} variant="secondary" size="sm" isDisabled={loading || quality.document_offset + quality.documents.length >= quality.document_count} onClick={() => onLoadPage(quality.document_offset + quality.document_limit)}/></div>}</section>
       </div> : <EmptyState title={t("kbQuality.empty.title")} description={t("kbQuality.empty.description")}/>}
     </aside>
@@ -2841,7 +2846,7 @@ function DocumentQualityPanel({quality}) {
       <div className={`quality-score quality-${quality.status}`} style={{"--quality-score": `${quality.score || 0}%`}}><strong>{quality.score ?? 0}</strong><span>/100</span></div>
       <div><p className="eyebrow">{t("quality.eyebrow")}</p><h3>{t(`quality.status.${quality.status}`)}</h3><p className="section-copy">{t(`quality.statusHelp.${quality.status}`)}</p></div>
     </div>
-    <div className="quality-dimensions">{QUALITY_DIMENSIONS.map(key => <div className="quality-dimension" key={key}><div><span>{t(`quality.dimension.${key}`)}</span><b>{quality.dimensions?.[key] ?? 0}</b></div><progress max="100" value={quality.dimensions?.[key] ?? 0}/></div>)}</div>
+    <QualityDimensions quality={quality} t={t}/>
     <div className="quality-metrics">
       <div><b>{metrics.ocr_pages || 0}</b><span>{t("quality.metric.pages")}</span></div>
       <div><b>{metrics.text_characters || 0}</b><span>{t("quality.metric.characters")}</span></div>

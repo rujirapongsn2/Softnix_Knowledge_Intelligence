@@ -158,6 +158,10 @@ def test_search_knowledge_sources_include_download_url():
     assert kb_quality["document_count"] == 1
     assert kb_quality["score"] == quality["score"]
     assert kb_quality["dimensions"] == quality["dimensions"]
+    # The weights shown beside each area are the ones the score is made of.
+    weights = kb_quality["dimension_weights"]
+    assert weights == quality["dimension_weights"] and sum(weights.values()) == 100
+    assert quality["score"] == round(sum(quality["dimensions"][key] * weight for key, weight in weights.items()) / 100)
     assert kb_quality["documents"][0]["document_id"] == uploaded["document_id"]
     assert kb_quality["documents"][0]["score"] == quality["score"]
     token = test_client.post("/api/v1/tokens", json={

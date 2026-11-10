@@ -18,7 +18,7 @@ from .models import Document, DocumentChunk, Entity, EntitySource, LegalInstrume
 
 LEGAL_TYPES = {"legal", "regulation", "contract"}
 # Part of every cached report's fingerprint: bump it when scoring changes so stored reports are rebuilt.
-SCORING_VERSION = 3
+SCORING_VERSION = 4
 WEIGHTS = {"content": 20, "structure": 15, "metadata": 20, "retrieval": 20, "citation": 20, "graph": 5}
 # A field whose answer is settled: a usable value, or an absence a person confirmed or a full read found.
 # A blocked value kept from an older source version is not usable, so it does not count.
@@ -217,6 +217,7 @@ def _build_document_quality_report(document: Document, context: dict[str, Any], 
         "blockers": blockers,
         "warnings": list(dict.fromkeys(warnings)),
         "dimensions": dimensions,
+        "dimension_weights": dict(WEIGHTS),
         "metrics": {
             "source_available": source_available,
             "text_characters": len(text),
@@ -362,6 +363,7 @@ def build_knowledge_base_quality_report(db: Session, knowledge_base_id: str, *, 
         "score": score,
         "status": status,
         "dimensions": dimension_scores,
+        "dimension_weights": dict(WEIGHTS),
         "document_count": count,
         "status_counts": status_counts,
         "aggregation_method": "equal_weight_mean",

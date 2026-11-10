@@ -77,7 +77,10 @@
 .kb-quality-status-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
 .kb-quality-status-counts > div { display: grid; gap: .15rem; padding: .75rem; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-background-surface); }
 .kb-quality-status-counts b { font-size: 1.1rem; }
-.kb-quality-status-counts span { color: var(--color-text-secondary); font-size: .72rem; }
+.kb-quality-status-counts span { color: var(--color-text); font-size: .72rem; font-weight: 600; }
+.kb-quality-status-counts small { color: var(--color-text-secondary); font-size: .68rem; line-height: 1.35; }
+.kb-quality-refresh { margin: .35rem 0 0; color: var(--color-text-secondary); font-size: .75rem; }
+.quality-dimension > small { color: var(--color-text-secondary); font-size: .72rem; line-height: 1.4; }
 .kb-quality-documents { display: grid; gap: .65rem; }
 .kb-quality-documents .section-title { margin: 0; }
 .kb-quality-documents h3 { margin: 0; }

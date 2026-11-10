@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {validateDocumentTypeDraft} from "../src/document-type-validation.mjs";
+import {switchProfileFields, validateDocumentTypeDraft} from "../src/document-type-validation.mjs";
 
 const field = (overrides = {}) => ({key: "issuer", label: "Issuer", field_type: "text", fill_mode: "manual", extraction_description: "", options: [], ...overrides});
 const draft = (fields, name = "Policy") => ({name, fields});
@@ -53,4 +53,22 @@ test("treats a never-edited options list and an equal edited one as unchanged", 
   const f = withRowId(field({key: "x", field_type: "select", options: ["a", "b"]}));
   const baseline = {name: "T", description: "", base_document_type: "general", fields: [f]};
   assert.equal(summarizeDraftChanges(baseline, {...baseline, fields: [{...f, options_text: "a, b"}]}).total, 0);
+});
+
+test("switching profile back drops the previous profile's unedited defaults", () => {
+  const legal = [field(), field({key: "effective_date", label: "Effective", field_type: "date"})];
+  const fromLegal = switchProfileFields([], [], legal);
+  assert.deepEqual(fromLegal.map(item => item.key), ["issuer", "effective_date"]);
+  assert.deepEqual(switchProfileFields(fromLegal, legal, []), []);
+});
+
+test("switching profile keeps fields a person added or edited and does not duplicate a key", () => {
+  const legal = [field(), field({key: "effective_date", label: "Effective", field_type: "date"})];
+  const contract = [field({key: "contract_number", label: "Contract no."}), field({key: "effective_date", label: "Effective", field_type: "date"})];
+  const draft = switchProfileFields([], [], legal);
+  draft[0] = {...draft[0], label: "Issuing office"};
+  draft.push(field({key: "my_field", label: "Mine", _uid: "row-x"}));
+  const switched = switchProfileFields(draft, legal, contract);
+  assert.deepEqual(switched.map(item => [item.key, item.label]), [["contract_number", "Contract no."], ["effective_date", "Effective"], ["issuer", "Issuing office"], ["my_field", "Mine"]]);
+  assert.equal(new Set(switched.map(item => item._uid)).size, switched.length);
 });

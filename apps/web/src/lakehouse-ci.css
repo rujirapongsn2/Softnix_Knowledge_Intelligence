@@ -148,6 +148,7 @@ table, .metric-value, .document-pagination { font-variant-numeric: tabular-nums;
 .snx-field-label, .native-field { color: var(--lh-ink) !important; font-size: 12.5px !important; font-weight: 500 !important; }
 .snx-field-label em, .snx-field-description { color: var(--lh-faint) !important; font-size: 12px !important; }
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { border-color: var(--lh-line-strong); border-radius: 6px; }
+:is(.snx-field-invalid, .metadata-field-invalid) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea), .metadata-field-invalid .metadata-multi-select { border-color: var(--lh-bad); }
 input::placeholder, textarea::placeholder { color: var(--lh-faint) !important; opacity: 1; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 0 !important; border-color: var(--lh-brand) !important; box-shadow: 0 0 0 3px var(--lh-primary-100) !important; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--lh-primary); }

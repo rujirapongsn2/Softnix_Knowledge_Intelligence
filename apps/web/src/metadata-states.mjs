@@ -21,3 +21,9 @@ export const METADATA_STATUS_FILTERS = {metadata_review: "needs_review", metadat
 
 export const metadataBadge = status => status === "needs_attention" ? {labelKey: "documents.badge.needsAttention", tone: "attention"}
   : status === "unverified" ? {labelKey: "documents.badge.unverified", tone: "unverified"} : null;
+
+// Required fields a person must fill before upload. false and 0 are answers; blank text and an empty list are not.
+export const missingRequiredFields = (fields, values) => fields.filter(field => {
+  const value = values[field.key];
+  return field.required && (value === undefined || value === null || (typeof value === "string" ? !value.trim() : Array.isArray(value) && !value.length));
+});

@@ -33,6 +33,7 @@
 .metadata-native-field { display: grid; gap: .35rem; color: var(--color-text-secondary); font-size: .875rem; }
 .metadata-native-field input { min-height: 2.35rem; border: 1px solid var(--color-border); border-radius: 8px; padding: .45rem .6rem; background: var(--color-background); color: var(--color-text-primary); }
 .metadata-native-field small { color: var(--color-text-secondary); }
+.metadata-field-error { margin: .3rem 0 0; color: var(--lh-bad-text, #c23432); font-size: .8125rem; }
 .metadata-multi-select { min-width: 0; margin: 0; padding: .55rem .7rem; border: 1px solid var(--color-border); border-radius: 8px; color: var(--color-text-primary); }
 .metadata-multi-select legend { padding: 0 .25rem; color: var(--color-text-secondary); font-size: .875rem; }
 .metadata-multi-select > div { display: flex; flex-wrap: wrap; gap: .35rem .75rem; }
@@ -48,8 +49,7 @@
 .template-form { display: grid; gap: .8rem; margin-top: .9rem; border: 1px solid var(--color-border); border-radius: 12px; padding: 1rem; background: var(--color-background); }
 .template-field-builder { display: grid; gap: .6rem; }
 .template-field-actions { display: inline-flex; gap: .4rem; align-items: center; }
-.template-field-add-end { display: flex; justify-content: flex-start; }
-.template-field-builder > div:first-child { display: flex; justify-content: space-between; align-items: center; }
+.template-field-builder > div:first-child { display: flex; justify-content: space-between; align-items: center; position: sticky; top: -1.25rem; z-index: 2; margin: 0 -1rem; padding: .55rem 1rem; background: var(--color-background); border-bottom: 1px solid var(--color-border); }
 .template-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(110px, .85fr) max-content; align-items: end; gap: .65rem; padding: .7rem; border-radius: 10px; background: #f9fafb; }
 .template-field-control { min-width: 0; }
 .template-field-help { grid-column: 1 / span 2; }
@@ -148,6 +148,7 @@
   .template-field-action { justify-self: stretch; }
   .template-list > div { align-items: flex-start; flex-direction: column; gap: .55rem; }
   .document-type-drawer { padding: 1rem; }
+  .template-field-builder > div:first-child { top: -1rem; }
   .kb-quality-status-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kb-quality-document { padding: .75rem; }
   .document-type-controls { grid-template-columns: 1fr; }

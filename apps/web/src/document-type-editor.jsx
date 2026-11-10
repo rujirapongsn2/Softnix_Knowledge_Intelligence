@@ -8,17 +8,6 @@ import {fieldTypeHelp} from "./hints.mjs";
 function DocumentTypeEditor({form, profileDefaults, onSubmit, onCancel}) {
   const {t} = useLanguage();
   const {draft, editing, error, fieldErrors, lastRemoved, changes} = form;
-  // After "Add field", put the cursor in the new row's key input. Aligning the row's top keeps the "Add field"
-  // button below it on screen, so several fields can be added in a row without scrolling back.
-  useEffect(() => {
-    if (!form.focusRowId) return;
-    const row = document.querySelector(`.template-form [data-row-id="${form.focusRowId}"]`);
-    const input = row?.querySelector("input");
-    if (!input) return;
-    row.scrollIntoView({block: "start", behavior: "smooth"});
-    input.focus({preventScroll: true});
-    form.clearFocusRow();
-  }, [form.focusRowId, draft.fields]);
   const fieldMessage = (scope, code) => code ? t(`documentType.fieldError.${scope}.${code}`) : undefined;
   const removedName = lastRemoved ? (lastRemoved.field.label || lastRemoved.field.key || t("documentType.removed.unnamed")) : "";
   const changeParts = [changes.added && t("documentType.unsaved.added", {count: changes.added}), changes.removed && t("documentType.unsaved.removed", {count: changes.removed}), changes.modified && t("documentType.unsaved.modified", {count: changes.modified}), changes.detailsChanged && t("documentType.unsaved.details")].filter(Boolean);
@@ -43,7 +32,7 @@ function DocumentTypeEditor({form, profileDefaults, onSubmit, onCancel}) {
       </div>
       <details className="template-field-advanced"><summary>{t("documentType.editor.capabilitiesSummary")}</summary><div className="template-field-capabilities"><DesignSystemCheckbox label={t("documentType.editor.searchCapability")} checked={field.searchable !== false} onChange={searchable => form.patchField(index, {searchable})}/><DesignSystemCheckbox label={t("documentType.editor.filterCapability")} checked={Boolean(field.filterable)} onChange={filterable => form.patchField(index, {filterable})}/><DesignSystemCheckbox label={t("documentType.editor.graphCapability")} checked={Boolean(field.graph_relationship)} onChange={enabled => form.patchField(index, enabled ? {graph_entity_type: field.graph_entity_type || "Entity", graph_relationship: field.graph_relationship || "RELATED_TO"} : {graph_entity_type: "", graph_relationship: ""})}/></div>{field.graph_relationship && <div className="template-field-control template-field-graph"><TextInput label={t("documentType.editor.graphEntityType")} value={field.graph_entity_type || ""} onChange={graph_entity_type => form.patchField(index, {graph_entity_type})} placeholder={t("documentType.editor.graphEntityTypePlaceholder")}/><TextInput label={t("documentType.editor.relationship")} value={field.graph_relationship || ""} onChange={graph_relationship => form.patchField(index, {graph_relationship: graph_relationship.toUpperCase().replace(/[^A-Z0-9_]/g, "")})} placeholder="ISSUED_BY"/></div>}</details>
       <div className="template-field-action"><Button label={t("documentType.editor.remove")} type="button" size="sm" variant="destructive" onClick={() => form.removeField(index)}/></div>
-    </div>; })}{draft.fields.length > 0 && <div className="template-field-add-end"><Button label={t("documentType.editor.addField")} type="button" size="sm" variant="secondary" onClick={form.addField}/></div>}</div>
+    </div>; })}</div>
     <div className="template-form-footer">
       {error && <p className="inline-error" role="alert">{error}</p>}
       {lastRemoved && <div className="template-field-notice" role="status"><span>{t("documentType.removed.notice", {name: removedName})}</span><Button label={t("documentType.removed.undo")} type="button" size="sm" variant="secondary" onClick={form.undoRemove}/></div>}

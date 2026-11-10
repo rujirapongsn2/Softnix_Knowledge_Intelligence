@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {errorKeysForPatch, parseOptions, summarizeDraftChanges, validateDocumentTypeDraft, withRowId} from "./document-type-validation.mjs";
+import {errorKeysForPatch, parseOptions, summarizeDraftChanges, switchProfileFields, validateDocumentTypeDraft, withRowId} from "./document-type-validation.mjs";
 
 const emptyDraft = () => ({name: "", description: "", base_document_type: "general", fields: []});
 const noErrors = () => ({name: null, fields: {}});
@@ -16,7 +16,6 @@ export function useDocumentTypeForm() {
   const [fieldErrors, setFieldErrors] = useState(noErrors);
   const [error, setError] = useState("");
   const [lastRemoved, setLastRemoved] = useState(null);
-  const [focusRowId, setFocusRowId] = useState(null);
 
   const isOpen = creating || Boolean(editing);
   const changes = isOpen ? summarizeDraftChanges(baseline, draft) : NO_CHANGES;
@@ -47,22 +46,22 @@ export function useDocumentTypeForm() {
   const begin = (template, nextEditing, nextCreating) => {
     const loaded = template ? draftFromTemplate(template) : emptyDraft();
     setEditing(nextEditing); setCreating(nextCreating); setDraft(loaded); setBaseline(loaded);
-    setError(""); setFieldErrors(noErrors()); setLastRemoved(null); setFocusRowId(null);
+    setError(""); setFieldErrors(noErrors()); setLastRemoved(null);
   };
 
   return {
-    draft, editing, isOpen, changes, fieldErrors, error, setError, lastRemoved, focusRowId,
+    draft, editing, isOpen, changes, fieldErrors, error, setError, lastRemoved,
     startCreate: () => begin(null, null, true),
     startEdit: template => begin(template, template, false),
     reset: () => begin(null, null, false),
-    clearFocusRow: () => setFocusRowId(null),
     setName: name => { clearErrors("name"); setDraft(current => ({...current, name})); },
     setDescription: description => setDraft(current => ({...current, description})),
-    setProfile: (base_document_type, profileDefaults) => setDraft(current => ({
-      ...current, base_document_type, fields: current.fields.length ? current.fields : withFreshRowIds(profileDefaults[base_document_type] || []),
-    })),
+    setProfile: (base_document_type, profileDefaults) => { clearErrors(); setDraft(current => ({
+      ...current, base_document_type,
+      fields: switchProfileFields(current.fields, profileDefaults[current.base_document_type] || [], profileDefaults[base_document_type] || []),
+    })); },
     copyProfileDefaults: profileDefaults => { clearErrors(); setDraft(current => ({...current, fields: withFreshRowIds(profileDefaults[current.base_document_type] || [])})); },
-    addField: () => { clearErrors(); const row = blankField(); setFields(fields => [...fields, row]); setFocusRowId(row._uid); },
+    addField: () => { clearErrors(); setFields(fields => [...fields, blankField()]); },
     patchField: (index, patch) => { clearErrors(index, errorKeysForPatch(patch)); setFields(fields => fields.map((field, at) => at === index ? {...field, ...patch} : field)); },
     removeField: index => { clearErrors(); setLastRemoved({field: draft.fields[index], index}); setFields(fields => fields.filter((_, at) => at !== index)); },
     undoRemove: () => {

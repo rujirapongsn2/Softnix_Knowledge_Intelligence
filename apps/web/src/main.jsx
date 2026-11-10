@@ -33,7 +33,7 @@ import {jobTip, kbStatusTip, legalStatusTip, metadataReviewTip, reviewStatusTip,
 import {LanguageProvider, useLanguage} from "./language.jsx";
 import {MetadataReviewPanel} from "./metadata-review.jsx";
 import {MetadataQualityTab} from "./metadata-quality.jsx";
-import {METADATA_STATUS_FILTERS, metadataBadge} from "./metadata-states.mjs";
+import {METADATA_STATUS_FILTERS, metadataBadge, missingRequiredFields} from "./metadata-states.mjs";
 import {legalLabels} from "./translations.js";
 
 const ACCEPTED_FILES = ".pdf,.docx,.pptx,.xlsx,.xls,.txt,.md,.html,.htm,.csv,.json";
@@ -1444,6 +1444,11 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
       </div>
     </section>}
     <section className="kb-hub-grid" hidden={hubView === "table"}>
+      <article className={`kb-hub-card kb-hub-create ${isCreating ? "open" : ""}`}>
+        {isCreating
+          ? <form className="form-stack" onSubmit={submitCreate}><TextInput label={t("kb.hub.create.nameLabel")} value={newKbName} onChange={setNewKbName} placeholder={t("kb.hub.create.namePlaceholder")} isRequired hasAutoFocus/><div className="kb-hub-create-actions"><Button label={t("common.cancel")} type="button" variant="ghost" size="sm" onClick={() => setIsCreating(false)}/><Button label={t("common.create")} type="submit" variant="primary" size="sm"/></div></form>
+          : <button type="button" className="kb-hub-create-trigger" onClick={() => setIsCreating(true)}><span className="kb-hub-create-preview"><ImageSquare size={34}/></span><span className="kb-hub-create-icon">+</span><span>{t("sideNav.newKnowledgeBase")}</span></button>}
+      </article>
       {visibleKnowledgeBases.map(kb => <article className={`kb-hub-card ${kb.id === selectedKbId ? "selected" : ""} kb-hub-card-${kb.status}`} key={kb.id}>
         <div className={`kb-cover ${kb.cover_image_url ? "has-image" : ""}`}>
           <button type="button" className="kb-cover-open" onClick={() => openKnowledgeBase(kb)} aria-label={t("kb.cover.open", {name: kb.name})}>
@@ -1461,7 +1466,7 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
           </div>}
         </div>
         <button type="button" className="kb-hub-open" onClick={() => openKnowledgeBase(kb)}>
-          <span className="kb-hub-title-row"><span className="kb-hub-avatar"><KnowledgeBaseIcon knowledgeBase={kb} size={18}/></span><span className="kb-hub-title">{kb.name}</span><KbStatusBadge status={kb.status}/></span>
+          <span className="kb-hub-title-row"><span className="kb-hub-avatar"><KnowledgeBaseIcon knowledgeBase={kb} size={18}/></span><span className="kb-hub-title" title={kb.name}>{kb.name}</span><KbStatusBadge status={kb.status}/></span>
           <span className="kb-hub-description">{kb.description || t("kb.hub.noDescription")}</span>
           <span className="kb-hub-code">{kb.code}</span>
           <span className="kb-hub-link">{t("kb.hub.open")}</span>
@@ -1474,11 +1479,6 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
         </div>
         {canManageRetrieval && <RetrievalPolicyEditor knowledgeBase={kb} onSave={config => updateRetrievalConfig(kb, config)}/>}
       </article>)}
-      <article className={`kb-hub-card kb-hub-create ${isCreating ? "open" : ""}`}>
-        {isCreating
-          ? <form className="form-stack" onSubmit={submitCreate}><TextInput label={t("kb.hub.create.nameLabel")} value={newKbName} onChange={setNewKbName} placeholder={t("kb.hub.create.namePlaceholder")} isRequired hasAutoFocus/><div className="kb-hub-create-actions"><Button label={t("common.cancel")} type="button" variant="ghost" size="sm" onClick={() => setIsCreating(false)}/><Button label={t("common.create")} type="submit" variant="primary" size="sm"/></div></form>
-          : <button type="button" className="kb-hub-create-trigger" onClick={() => setIsCreating(true)}><span className="kb-hub-create-preview"><ImageSquare size={34}/></span><span className="kb-hub-create-icon">+</span><span>{t("sideNav.newKnowledgeBase")}</span></button>}
-      </article>
     </section>
     {kbs.length > 0 && !visibleKnowledgeBases.length && <EmptyState isCompact title={t("kb.hub.noMatch.title")} description={t("kb.hub.noMatch.description")}/>}
     {renamingKb && <RenameKnowledgeBaseDialog knowledgeBase={renamingKb} onClose={() => setRenamingKb(null)} onSave={async (name, description) => { const ok = await renameKnowledgeBase(renamingKb, name, description); if (ok) setRenamingKb(null); }}/>}
@@ -1527,21 +1527,26 @@ function RetrievalPolicyEditor({knowledgeBase, onSave}) {
   return <details className="retrieval-policy"><summary>{t("retrievalPolicy.summary")}</summary><form className="retrieval-policy-form" onSubmit={save}><p className="section-copy">{t("retrievalPolicy.description")}</p><Selector label={t("retrievalPolicy.mode")} value={draft.retrieval_mode || "auto"} onChange={value => setDraft({...draft, retrieval_mode: value})} options={[{value: "auto", label: t("retrievalPolicy.mode.auto")}, {value: "balanced", label: t("retrievalPolicy.mode.balanced")}, {value: "precision", label: t("retrievalPolicy.mode.precision")}, {value: "recall", label: t("retrievalPolicy.mode.recall")}]}/><div className="policy-checks">{[["enable_vector","retrievalPolicy.check.vector"],["enable_fulltext","retrievalPolicy.check.fulltext"],["enable_graph","retrievalPolicy.check.graph"],["enable_lightrag","retrievalPolicy.check.lightrag"],["enable_reranker","retrievalPolicy.check.reranker"],["planner_llm_fallback","retrievalPolicy.check.llmFallback"]].map(([key,labelKey]) => <DesignSystemCheckbox key={key} label={t(labelKey)} checked={key === "planner_llm_fallback" ? draft[key] === true : draft[key] !== false} onChange={() => toggle(key)}/>)}</div><div className="policy-numbers"><label>{t("retrievalPolicy.topK")}<input type="number" min="1" max="30" value={draft.default_top_k || 12} onChange={event => setDraft({...draft, default_top_k: Number(event.target.value)})}/></label><label>{t("retrievalPolicy.graphDepth")}<input type="number" min="1" max="3" value={draft.maximum_graph_depth || 3} onChange={event => setDraft({...draft, maximum_graph_depth: Number(event.target.value)})}/></label></div><Button label={t("retrievalPolicy.save")} type="submit" size="sm" variant="secondary" isLoading={saving}/></form></details>;
 }
 
-function MetadataFields({fields = [], values = {}, onChange, isDisabled = false}) {
+function MetadataFields({fields = [], values = {}, onChange, isDisabled = false, errors = {}}) {
   const {t} = useLanguage();
   const setValue = (key, value) => onChange({...values, [key]: value});
   if (!fields.length) return null;
-  return <div className="metadata-field-grid">{fields.map(field => {
-    const value = values[field.key] ?? (field.field_type === "boolean" ? false : "");
-    const label = field.required ? t("metadataFields.requiredLabel", {label: field.label}) : field.label;
-    if (field.field_type === "textarea") return <TextArea key={field.key} label={label} value={value} onChange={next => setValue(field.key, next)} rows={3} description={field.help_text} isDisabled={isDisabled}/>;
-    if (field.field_type === "text_list") return <ListTextArea key={field.key} label={label} value={values[field.key]} onChange={next => setValue(field.key, next)} description={field.help_text || t("metadata.textList.hint")} isDisabled={isDisabled}/>;
-    if (field.field_type === "boolean") return <Selector key={field.key} label={label} value={values[field.key] === undefined ? "" : String(values[field.key])} onChange={next => setValue(field.key, next === "" ? undefined : next === "true")} options={[{value: "", label: t("common.selectPlaceholder")}, {value: "true", label: t("autoMetadata.yes")}, {value: "false", label: t("autoMetadata.no")}]} isDisabled={isDisabled}/>;
-    if (field.field_type === "select") return <Selector key={field.key} label={label} value={value} onChange={next => setValue(field.key, next)} options={[{value: "", label: t("common.selectPlaceholder")}, ...(field.options || []).map(option => ({value: option, label: option}))]} isDisabled={isDisabled} description={field.help_text}/>;
-    if (field.field_type === "multi_select") return <fieldset className="metadata-multi-select" key={field.key} disabled={isDisabled}><legend>{label}</legend><div>{(field.options || []).map(option => <label key={option}><input type="checkbox" checked={(Array.isArray(values[field.key]) ? values[field.key] : []).includes(option)} onChange={event => { const selected = new Set(Array.isArray(values[field.key]) ? values[field.key] : []); event.target.checked ? selected.add(option) : selected.delete(option); setValue(field.key, [...selected]); }}/><span>{option}</span></label>)}</div>{field.help_text && <small>{field.help_text}</small>}</fieldset>;
-    if (field.field_type === "date") return <label className="metadata-native-field" key={field.key}><span>{label}</span><input type="date" value={value} onChange={event => setValue(field.key, event.target.value)} disabled={isDisabled}/>{field.help_text && <small>{field.help_text}</small>}</label>;
-    return <TextInput key={field.key} label={label} value={String(value)} onChange={next => setValue(field.key, field.field_type === "number" && next !== "" ? Number(next) : next)} type={field.field_type === "number" ? "number" : "text"} description={field.help_text} isDisabled={isDisabled}/>;
-  })}</div>;
+  return <div className="metadata-field-grid">{fields.map(field => <div key={field.key} data-field-key={field.key} className={errors[field.key] ? "metadata-field metadata-field-invalid" : "metadata-field"}>
+    <MetadataFieldControl field={field} values={values} setValue={setValue} isDisabled={isDisabled} t={t}/>
+    {errors[field.key] && <p className="metadata-field-error" role="alert">{errors[field.key]}</p>}
+  </div>)}</div>;
+}
+
+function MetadataFieldControl({field, values, setValue, isDisabled, t}) {
+  const value = values[field.key] ?? (field.field_type === "boolean" ? false : "");
+  const label = field.required ? t("metadataFields.requiredLabel", {label: field.label}) : field.label;
+  if (field.field_type === "textarea") return <TextArea key={field.key} label={label} value={value} onChange={next => setValue(field.key, next)} rows={3} description={field.help_text} isDisabled={isDisabled}/>;
+  if (field.field_type === "text_list") return <ListTextArea key={field.key} label={label} value={values[field.key]} onChange={next => setValue(field.key, next)} description={field.help_text || t("metadata.textList.hint")} isDisabled={isDisabled}/>;
+  if (field.field_type === "boolean") return <Selector key={field.key} label={label} value={values[field.key] === undefined ? "" : String(values[field.key])} onChange={next => setValue(field.key, next === "" ? undefined : next === "true")} options={[{value: "", label: t("common.selectPlaceholder")}, {value: "true", label: t("autoMetadata.yes")}, {value: "false", label: t("autoMetadata.no")}]} isDisabled={isDisabled}/>;
+  if (field.field_type === "select") return <Selector key={field.key} label={label} value={value} onChange={next => setValue(field.key, next)} options={[{value: "", label: t("common.selectPlaceholder")}, ...(field.options || []).map(option => ({value: option, label: option}))]} isDisabled={isDisabled} description={field.help_text}/>;
+  if (field.field_type === "multi_select") return <fieldset className="metadata-multi-select" key={field.key} disabled={isDisabled}><legend>{label}</legend><div>{(field.options || []).map(option => <label key={option}><input type="checkbox" checked={(Array.isArray(values[field.key]) ? values[field.key] : []).includes(option)} onChange={event => { const selected = new Set(Array.isArray(values[field.key]) ? values[field.key] : []); event.target.checked ? selected.add(option) : selected.delete(option); setValue(field.key, [...selected]); }}/><span>{option}</span></label>)}</div>{field.help_text && <small>{field.help_text}</small>}</fieldset>;
+  if (field.field_type === "date") return <label className="metadata-native-field" key={field.key}><span>{label}</span><input type="date" value={value} onChange={event => setValue(field.key, event.target.value)} disabled={isDisabled}/>{field.help_text && <small>{field.help_text}</small>}</label>;
+  return <TextInput key={field.key} label={label} value={String(value)} onChange={next => setValue(field.key, field.field_type === "number" && next !== "" ? Number(next) : next)} type={field.field_type === "number" ? "number" : "text"} description={field.help_text} isDisabled={isDisabled}/>;
 }
 
 function DocumentRowOverflowMenu({document: doc, processing, onReprocess, onDelete, t}) {
@@ -1610,6 +1615,7 @@ function Documents({canReindex = false, canEdit = false, exportKnowledgeBaseMeta
   const {t} = useLanguage();
   const [isTypeDrawerOpen, setIsTypeDrawerOpen] = useState(false);
   const [isUploadDrawerOpen, setIsUploadDrawerOpen] = useState(false);
+  const [showUploadFieldErrors, setShowUploadFieldErrors] = useState(false);
   const [isQualityDrawerOpen, setIsQualityDrawerOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState("files");
   const typeManagerTriggerRef = useRef(null);
@@ -1624,6 +1630,7 @@ function Documents({canReindex = false, canEdit = false, exportKnowledgeBaseMeta
   }, []);
   const closeUploadDrawer = useCallback(() => {
     setIsUploadDrawerOpen(false);
+    setShowUploadFieldErrors(false);
     window.requestAnimationFrame(() => uploadTriggerRef.current?.focus());
   }, []);
   const closeQualityDrawer = useCallback(() => {
@@ -1652,9 +1659,19 @@ function Documents({canReindex = false, canEdit = false, exportKnowledgeBaseMeta
   const templateLabel = template => template.is_system ? documentTypeLabel(t, template.base_document_type) : template.name;
   const requiredUploadFields = uploadTemplate.fields.filter(field => field.required && field.fill_mode !== "extract");
   const optionalUploadFields = uploadTemplate.fields.filter(field => !field.required && field.fill_mode !== "extract" && (uploadFile.length === 1 || field.batch_default_allowed));
+  const missingUploadFields = missingRequiredFields(requiredUploadFields, uploadMetadata);
+  const uploadFieldErrors = showUploadFieldErrors ? Object.fromEntries(missingUploadFields.map(field => [field.key, t("metadataFields.requiredError", {label: field.label})])) : {};
   const handleUploadSubmit = async event => {
+    if (missingUploadFields.length) {
+      event.preventDefault();
+      setShowUploadFieldErrors(true);
+      const first = uploadDrawerRef.current?.querySelector(`[data-field-key="${CSS.escape(missingUploadFields[0].key)}"]`);
+      first?.scrollIntoView({block: "center", behavior: "smooth"});
+      first?.querySelector("input, textarea, select")?.focus({preventScroll: true});
+      return;
+    }
     const uploaded = await uploadDocument(event);
-    if (uploaded) closeUploadDrawer();
+    if (uploaded) { setShowUploadFieldErrors(false); closeUploadDrawer(); }
   };
   const uploadForm = <form className="upload-layout" onSubmit={handleUploadSubmit}>
     {<FileInput label={t("documents.upload.addDocuments")} value={uploadFile} onChange={files => setUploadFile(Array.isArray(files) ? files : files ? [files] : [])} onRemove={index => setUploadFile(current => current.filter((_, fileIndex) => fileIndex !== index))} removeLabel={t("ui.file.remove")} isMultiple maxFiles={20} accept={ACCEPTED_FILES} maxSize={MAX_FILE_SIZE} mode="dropzone" description={t("documents.upload.description", {maxSize: MAX_FILE_SIZE_MB})} isLoading={isUploading} chooseLabel={t("ui.file.choose")} uploadingLabel={t("ui.file.uploading")} tooManyFilesMessage={t("ui.file.tooMany", {maxFiles: 20})} tooLargeFilesMessage={files => t("ui.file.tooLarge", {maxSize: MAX_FILE_SIZE_MB, names: files.map(file => file.name).join(", ")})}/>}
@@ -1662,7 +1679,7 @@ function Documents({canReindex = false, canEdit = false, exportKnowledgeBaseMeta
       <div className="upload-selection-summary" role="status">{t(uploadFile.length === 1 ? "documents.upload.fileSummaryOne" : "documents.upload.fileSummaryOther", {count: uploadFile.length})}</div>
       <Selector label={t("documents.upload.documentType")} value={uploadTemplate.id} onChange={templateId => { const next = activeTemplates.find(template => template.id === templateId); setUploadTemplateId(templateId); setUploadDocumentType(next?.base_document_type || "general"); setUploadMetadata({}); }} options={activeTemplates.map(template => ({value: template.id, label: templateLabel(template)}))} isDisabled={isUploading} size="md"/>
       {uploadTemplate.fields.some(field => field.fill_mode === "extract") && <p className="section-copy" role="status">{t("autoMetadata.uploadHint")}</p>}
-      <MetadataFields fields={requiredUploadFields} values={uploadMetadata} onChange={setUploadMetadata} isDisabled={isUploading}/>
+      <MetadataFields fields={requiredUploadFields} values={uploadMetadata} onChange={setUploadMetadata} isDisabled={isUploading} errors={uploadFieldErrors}/>
       <details className="metadata-upload-details"><summary>{t("autoMetadata.sharedDetails")}</summary>
       <MetadataFields fields={optionalUploadFields} values={uploadMetadata} onChange={setUploadMetadata} isDisabled={isUploading}/>
       <TextInput label={t("documents.upload.titleLabel")} value={uploadTitle} onChange={setUploadTitle} placeholder={t("documents.upload.titlePlaceholder")} isOptional optionalLabel={t("common.optional")} isDisabled={uploadFile.length !== 1 || isUploading}/>

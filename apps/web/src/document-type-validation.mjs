@@ -44,6 +44,15 @@ const comparableField = ({_uid, options_text, ...field}) => {
   return JSON.stringify(normalized, Object.keys(normalized).sort());
 };
 
+// Switching profile swaps the old profile's defaults, where still unedited, for the new profile's; fields a person
+// added or edited stay.
+export function switchProfileFields(fields, oldDefaults, newDefaults) {
+  const unedited = new Set(oldDefaults.map(comparableField));
+  const kept = fields.filter(field => !unedited.has(comparableField(field)));
+  const keptKeys = new Set(kept.map(field => field.key));
+  return [...newDefaults.filter(field => !keptKeys.has(field.key)).map(field => withRowId({...field, _uid: undefined})), ...kept];
+}
+
 // Compare an edited draft with the version it started from.
 export function summarizeDraftChanges(baseline, draft) {
   const before = new Map(baseline.fields.map(field => [field._uid, comparableField(field)]));

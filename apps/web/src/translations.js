@@ -77,7 +77,7 @@ export const translations = {
     "autoMetadata.extractionInstruction": "Tell the AI what to find",
     "autoMetadata.extractionInstructionPlaceholder": "For example, the organization that formally issued this document, not the author or a department named in the body.",
     "autoMetadata.extractionInstructionDescription": "Write what to find and what to skip, for example \"the signing date, not the print date\". The AI copies text from the document together with its quote, so it cannot summarize or rewrite.",
-    "autoMetadata.alwaysReview": "Have a person check the value before every use",
+    "autoMetadata.alwaysReview": "Send every value the AI reads to a person for review (the value is used while it waits)",
     "autoMetadata.batchAllowed": "Use one value for every file uploaded together",
     "autoMetadata.requiredReview": "Count as a key field in the data quality score",
     "autoMetadata.fillMissing": "Find empty values in the document",
@@ -381,6 +381,8 @@ export const translations = {
     "documentError.RETRIEVAL_ENGINE_BUDGET_EXHAUSTED.hint": "Every job that needs the AI provider waits, and they continue on their own once it has capacity again. Nothing needs to be pressed.",
     "documentError.RETRIEVAL_ENGINE_BUSY.title": "The search index is busy",
     "documentError.RETRIEVAL_ENGINE_BUSY.hint": "Wait a minute, then press Process again.",
+    "documentError.RETRIEVAL_ENGINE_SOURCE_EXISTS.title": "The search index still holds an earlier copy",
+    "documentError.RETRIEVAL_ENGINE_SOURCE_EXISTS.hint": "An earlier attempt of this document is still in the search index. Press Process again; if it fails again, contact an administrator.",
     "documentError.RETRIEVAL_ENGINE_TIMEOUT.title": "The search index took too long",
     "documentError.RETRIEVAL_ENGINE_TIMEOUT.hint": "Press Process again. A very large document may need several tries.",
     "documentError.OCR_REQUIRED.title": "This PDF has no text layer",
@@ -447,6 +449,7 @@ export const translations = {
     "documents.status.processing": "Processing document…",
 
     "metadataFields.requiredLabel": "{label} · Required",
+    "metadataFields.requiredError": "Enter {label} before uploading.",
 
     "documentType.editor.editEyebrow": "EDIT TYPE",
     "documentType.editor.newEyebrow": "NEW TYPE",
@@ -1474,7 +1477,7 @@ export const translations = {
     "autoMetadata.extractionInstruction": "บอก AI ว่าจะหาอะไร",
     "autoMetadata.extractionInstructionPlaceholder": "เช่น ชื่อหน่วยงานที่ออกเอกสารอย่างเป็นทางการ ไม่ใช่ผู้จัดทำหรือหน่วยงานที่ถูกกล่าวถึงในเนื้อหา",
     "autoMetadata.extractionInstructionDescription": "เขียนว่าจะหาอะไรและไม่เอาอะไร เช่น \"วันที่ลงนาม ไม่ใช่วันที่พิมพ์\" AI คัดลอกข้อความจากเอกสารพร้อมข้อความอ้างอิง จึงสรุปหรือเรียบเรียงใหม่ไม่ได้",
-    "autoMetadata.alwaysReview": "ให้คนตรวจค่าก่อนใช้ทุกครั้ง",
+    "autoMetadata.alwaysReview": "ส่งทุกค่าที่ AI อ่านได้ไปรอให้คนตรวจ (ระหว่างรอ ระบบใช้ค่านี้ไปก่อน)",
     "autoMetadata.batchAllowed": "ใช้ค่าเดียวกันกับทุกไฟล์ที่อัปโหลดพร้อมกัน",
     "autoMetadata.requiredReview": "นับเป็นช่องสำคัญในคะแนนคุณภาพข้อมูล",
     "autoMetadata.fillMissing": "ให้ระบบหาค่าที่ยังว่างจากเอกสาร",
@@ -1778,6 +1781,8 @@ export const translations = {
     "documentError.RETRIEVAL_ENGINE_BUDGET_EXHAUSTED.hint": "งานทุกงานที่ต้องใช้ผู้ให้บริการ AI จะรอ และทำต่อเองเมื่อผู้ให้บริการพร้อมอีกครั้ง ไม่ต้องกดอะไร",
     "documentError.RETRIEVAL_ENGINE_BUSY.title": "ดัชนีค้นหากำลังทำงานหนัก",
     "documentError.RETRIEVAL_ENGINE_BUSY.hint": "รอสักครู่แล้วกดประมวลผลอีกครั้ง",
+    "documentError.RETRIEVAL_ENGINE_SOURCE_EXISTS.title": "ดัชนีค้นหายังมีสำเนาเดิมของเอกสารนี้",
+    "documentError.RETRIEVAL_ENGINE_SOURCE_EXISTS.hint": "ดัชนีค้นหายังเก็บเอกสารนี้จากการประมวลผลครั้งก่อน กดประมวลผลอีกครั้ง หากยังไม่สำเร็จให้ติดต่อผู้ดูแลระบบ",
     "documentError.RETRIEVAL_ENGINE_TIMEOUT.title": "ดัชนีค้นหาตอบช้าเกินกำหนด",
     "documentError.RETRIEVAL_ENGINE_TIMEOUT.hint": "กดประมวลผลอีกครั้ง เอกสารขนาดใหญ่มากอาจต้องลองหลายครั้ง",
     "documentError.OCR_REQUIRED.title": "PDF นี้ไม่มีชั้นข้อความ",
@@ -1844,6 +1849,7 @@ export const translations = {
     "documents.status.processing": "กำลังประมวลผลเอกสาร…",
 
     "metadataFields.requiredLabel": "{label} · จำเป็น",
+    "metadataFields.requiredError": "กรุณาระบุ{label}ก่อนอัปโหลด",
 
     "documentType.editor.editEyebrow": "แก้ไขประเภท",
     "documentType.editor.newEyebrow": "ประเภทใหม่",

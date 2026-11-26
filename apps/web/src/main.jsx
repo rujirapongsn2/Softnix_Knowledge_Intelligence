@@ -2305,8 +2305,10 @@ Optional \`search_knowledge\` filters, when relevant:
 - Reply in the user's language (Thai or English), but every fact must come from
   retrieved sources.
 - Always show the citations that the tools returned.
-- When the user needs the original PDF/file for a citation, use that
-  source's \`download_url\` with the same MCP Bearer token (HTTP GET).
+- When the user needs the original PDF/file for a citation, give them that
+  source's \`download_url\`. It is a signed link that opens without login for
+  7 days; call \`get_sources\` again for a fresh one. Backends may also GET it
+  with the same MCP Bearer token.
   File bytes are not embedded in MCP JSON — do not use web search to
   fetch the document.
 - Never fabricate document names, numbers, dates, or quotations. If unsure,
@@ -2601,7 +2603,7 @@ function McpTokensView({selectedKb, knowledgeBases, tokens, auditLogs, loadAcces
       id: "R1",
       title: "Source document",
       excerpt: "Evidence used for the answer",
-      file: {available: true, mime_type: "application/pdf", download_url: "/api/v1/documents/DOCUMENT_ID/file"},
+      file: {available: true, mime_type: "application/pdf", download_url: "/api/v1/documents/DOCUMENT_ID/file?exp=EXPIRES&sig=SIGNATURE"},
       locator: {section: "Section 4", page_start: 3, page_end: 3},
       quality: {status: "ai_ready", score: 88, blockers: [], warnings: []},
     }],

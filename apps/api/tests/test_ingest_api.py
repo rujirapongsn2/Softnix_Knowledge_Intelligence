@@ -1,3 +1,4 @@
+from urllib.parse import parse_qs, urlsplit
 import io
 import os
 import tempfile
@@ -104,7 +105,7 @@ def test_markdown_and_reference_pdf_are_one_document_with_pdf_citation():
     assert detail["reference_pdf"]["filename"] == "land-law.pdf"
     with SessionLocal() as db:
         sources = enrich_sources_with_file_links(db, [{"document_id": doc_id, "citation_id": "S1", "title": "Land law"}])
-    assert sources[0]["download_url"].endswith("?variant=reference_pdf")
+    assert parse_qs(urlsplit(sources[0]["download_url"]).query)["variant"] == ["reference_pdf"]
     reference = build_structured_references(sources)[0]
     assert reference["file"]["role"] == "reference_pdf"
     assert reference["file"]["name"] == "land-law.pdf"
@@ -121,7 +122,7 @@ def test_markdown_and_reference_pdf_are_one_document_with_pdf_citation():
     structured = reply.json()["result"]["structuredContent"]
     cited = next(item for item in structured["references"] if item["document_id"] == doc_id)
     assert cited["file"]["role"] == "reference_pdf"
-    assert cited["file"]["download_url"].endswith("?variant=reference_pdf")
+    assert parse_qs(urlsplit(cited["file"]["download_url"]).query)["variant"] == ["reference_pdf"]
     assert cited["content_file"]["name"] == "land-law.md"
     pdf_for_agent = test_client.get(cited["file"]["download_url"], headers=_headers(mcp_token))
     assert pdf_for_agent.status_code == 200 and pdf_for_agent.content == pdf
@@ -313,7 +314,7 @@ def test_reference_pdf_remains_citable_if_markdown_blob_is_missing():
         sources = enrich_sources_with_file_links(db, [{"document_id": doc_id, "citation_id": "S1"}])
     assert sources[0]["content_file"] is None
     assert sources[0]["reference_pdf"]["available"] is True
-    assert sources[0]["download_url"].endswith("?variant=reference_pdf")
+    assert parse_qs(urlsplit(sources[0]["download_url"]).query)["variant"] == ["reference_pdf"]
     assert build_structured_references(sources)[0]["file"]["role"] == "reference_pdf"
 
 

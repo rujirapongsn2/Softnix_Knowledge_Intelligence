@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 import zipfile
+from urllib.parse import parse_qs, urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from datetime import date, datetime, timedelta
@@ -40,6 +41,7 @@ from .graph_retirement import drop_document_evidence
 from .job_queue import ClaimLost, claim_next_graph_event, claim_next_job, hand_back, job_heartbeat, lock_knowledge_base_graph, own_job
 from .provider_holds import provider_of, wait_for_provider
 from .remote_index import IN_FLIGHT_STATUSES, HealOutcome, purge_remote_record, resolve_remote_duplicate
+from .security import sign_document_link
 from .retrieval import LightRAGRetrievalEngine, RetrievalEngineError, RetrievalEvidence, classify_track_failure, describe_engine_failure
 from .passages import named_document_ids, passage_query, rank_passages, select_passage
 from .grounded_answer import INSUFFICIENT_ANSWER
@@ -1204,14 +1206,17 @@ def reference_pdf_available(document: Document) -> bool:
 
 
 def document_download_url(document_id: str, *, base_url: str | None = None, variant: str = "original") -> str:
-    """Root-relative download path Agents call with the same MCP Bearer token.
+    """Signed download path for a cited document file.
 
-    Absolute URLs are used only when a request base_url is supplied; otherwise
-    Agents prepend the Softnix host. Authorization: Bearer <MCP token> is required.
+    The link carries an expiring signature, so a person can open it straight
+    from a chat app; Agents may still send their MCP Bearer token instead.
+    Absolute URLs are used only when a base_url is supplied.
     """
-    relative = f"/api/v1/documents/{document_id}/file"
+    expires, signature = sign_document_link(document_id, variant)
+    query = f"exp={expires}&sig={signature}"
     if variant in {"reference_file", "reference_pdf"}:
-        relative += f"?variant={variant}"
+        query = f"variant={variant}&{query}"
+    relative = f"/api/v1/documents/{document_id}/file?{query}"
     if base_url:
         return f"{base_url.rstrip('/')}{relative}"
     return relative
@@ -1341,6 +1346,8 @@ def _persist_query_result(db: Session, result: dict, token_id: str | None = None
         blocked_ids = exclude_not_queryable_sources(sources, warnings if isinstance(warnings, list) else None)
         _safe_answer_after_quality_filter(result, blocked_ids)
         result["sources"] = sanitize_source_reference_urls(sources)
+        if isinstance(result.get("answer"), str):
+            result["answer"] = refresh_document_links(result["answer"], result["sources"])
     apply_answer_reference_contract(result)
     saved = QueryResult(token_key_id=token_id, result_json=result, expires_at=datetime.utcnow() + timedelta(minutes=30))
     db.add(saved)
@@ -4139,6 +4146,31 @@ def _render_citation_details(sources: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_DOCUMENT_LINK_RE = re.compile(r"(?:https?://[^\s)\]]+?)?/api/v1/documents/([0-9A-Za-z-]+)/file(?:\?[^\s)\]]*)?")
+
+
+def refresh_document_links(text: str | None, sources: list[dict]) -> str | None:
+    """Swap every SKI file link in prose for the current signed link of the same document and variant."""
+    if not text:
+        return text
+    current: dict[tuple[str, str], str] = {}
+    for source in sources:
+        for url in (source.get("download_url"), (source.get("content_file") or {}).get("download_url"),
+                    (source.get("reference_file") or {}).get("download_url")):
+            match = _DOCUMENT_LINK_RE.fullmatch(url or "")
+            if match:
+                current[(match.group(1), _link_variant(url))] = url
+
+    def replace(match: re.Match) -> str:
+        return current.get((match.group(1), _link_variant(match.group(0))), match.group(0))
+
+    return _DOCUMENT_LINK_RE.sub(replace, text)
+
+
+def _link_variant(url: str) -> str:
+    return (parse_qs(urlsplit(url).query).get("variant") or ["original"])[0]
+
+
 def refresh_saved_answer_citations(answer: str | None, stored_sources: list[dict], current_sources: list[dict]) -> str | None:
     """Keep citation prose consistent with links refreshed for a saved result."""
     if not answer or not stored_sources:
@@ -4151,7 +4183,7 @@ def refresh_saved_answer_citations(answer: str | None, stored_sources: list[dict
         previous_block = f"{heading}\n{previous_details}"
         if previous_block in answer:
             return answer.replace(previous_block, f"{heading}\n{current_details}", 1)
-    return answer
+    return refresh_document_links(answer, current_sources)
 
 
 _UNSUPPORTING_EVIDENCE_HEADING = "หลักฐานที่ค้นพบ (ยังไม่เพียงพอสำหรับคำตอบ):"

@@ -45,7 +45,7 @@ from .request_budget import reset_deadline, set_deadline
 from .retention import prune_observability
 from .schemas import DocumentInventoryRequest, DocumentMetadataTemplateCreate, DocumentMetadataTemplateOut, DocumentMetadataTemplateUpdate, DocumentMetadataUpdate, DocumentOut, DocumentPageOut, DocumentTemplateRename, EntityCreate, EntityOut, EntityUpdate, GraphLayoutUpdate, GroupCreate, GroupOut, GroupUpdate, ImpactRequest, KnowledgeBaseCreate, KnowledgeBaseIconUpdate, KnowledgeBaseOut, KnowledgeBaseRename, LegalInstrumentOut, LegalInstrumentUpdate, LegalMetadataUpdate, LegalRelationshipReview, LoginRequest, PasswordChange, PasswordReset, QueryFeedbackCreate, QueryRequest, RelationshipCreate, RelationshipOut, RelationshipUpdate, RetrievalConfigUpdate, TokenCreate, TokenCreated, TokenLimitsUpdate, TokenOut, UserCreate, UserOut, UserUpdate
 from pydantic import BaseModel, Field
-from .security import INGEST_SCOPE, assert_kb_access, assert_kb_edit, can_edit_kb, kb_ids_editable_by, kb_ids_in_group_scope, authorize, bearer_token, create_session_token, create_token_secret, current_admin, ingest_token, kb_ids_visible_to, kb_ids_visible_to_group, password_hash, refresh_admin, require_admin, require_manager, token_digest, token_visible_to, verify_password
+from .security import INGEST_SCOPE, assert_kb_access, assert_kb_edit, can_edit_kb, kb_ids_editable_by, kb_ids_in_group_scope, authorize, bearer_token, create_session_token, create_token_secret, current_admin, ingest_token, kb_ids_visible_to, kb_ids_visible_to_group, password_hash, refresh_admin, require_admin, require_manager, token_digest, token_visible_to, verify_document_link, verify_password
 from .job_queue import lock_knowledge_base_graph, release_if_stale
 from .error_timeline import RANGES as TIMELINE_RANGES, error_timeline
 from .ingest_contract import INGEST_MAX_BATCH_FILES, LIST_MAX_LIMIT, LOOKUP_MAX_ITEMS, error_catalog, error_code_info, limits_view, queue_view, waiting_view
@@ -1287,27 +1287,41 @@ def assert_mcp_can_download_document(db: Session, token: TokenKey, doc: Document
         raise HTTPException(404, "Document not found")
 
 
-def load_document_for_file_download(document_id: str, request: Request, db: Session) -> Document:
-    """Resolve a document for original-file download via session or MCP Bearer.
+def load_document_for_file_download(document_id: str, request: Request, db: Session, variant: str = "original") -> Document:
+    """Resolve a document for original-file download via signed link, MCP Bearer or session.
 
     Soft-deleted documents return 404 for every caller on this path (see
-    assert_mcp_can_download_document). Session admins keep cookie auth; MCP Agents
-    use Authorization: Bearer with KB-scoped read access.
+    assert_mcp_can_download_document). MCP Agents use Authorization: Bearer with
+    KB-scoped read access; a signed link from a cited answer opens without
+    credentials until it expires; session users keep cookie auth.
     """
     doc = db.get(Document, document_id)
     if not doc or not doc.is_live:
         raise HTTPException(404, "Document not found")
     # Prefer Bearer when present so MCP Agents (and tests that are also logged
-    # into the admin UI) hit the token KB scope rather than session RBAC.
+    # into the admin UI) hit the token KB scope even on a signed link.
     authorization = request.headers.get("authorization", "")
     if authorization.startswith("Bearer "):
         token = bearer_token(request, db)
         assert_mcp_can_download_document(db, token, doc)
         return doc
-    if request.cookies.get("skip_access"):
-        user = current_admin(request, db)
-        assert_kb_access(db, user, doc.knowledge_base_id)
+    raw_expires = request.query_params.get("exp")
+    signature = request.query_params.get("sig")
+    expires = int(raw_expires) if raw_expires and raw_expires.isascii() and raw_expires.isdigit() else None
+    if verify_document_link(document_id, variant, expires, signature):
         return doc
+    link_expired = HTTPException(401, {"code": "DOCUMENT_LINK_EXPIRED", "message": "This document link has expired or is invalid. Ask the question again to get a fresh link.", "retryable": False})
+    if request.cookies.get("skip_access"):
+        try:
+            user = current_admin(request, db)
+            assert_kb_access(db, user, doc.knowledge_base_id)
+        except HTTPException:
+            if signature:
+                raise link_expired
+            raise
+        return doc
+    if signature:
+        raise link_expired
     raise HTTPException(401, {"code": "AUTH_TOKEN_MISSING", "message": "Authentication required", "retryable": False})
 
 
@@ -1319,7 +1333,7 @@ def document_file(
     variant: str = Query("original", pattern="^(original|reference_file|reference_pdf)$"),
     db: Session = Depends(get_db),
 ):
-    doc = load_document_for_file_download(document_id, request, db)
+    doc = load_document_for_file_download(document_id, request, db, variant)
     file_path = resolve_document_file(doc, variant)
     return FileResponse(
         path=file_path,

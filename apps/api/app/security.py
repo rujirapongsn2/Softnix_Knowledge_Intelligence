@@ -51,6 +51,31 @@ def error(code: str, message: str, http_status: int = 401):
     raise HTTPException(http_status, {"code": code, "message": message, "retryable": False})
 
 
+def _document_link_signature(document_id: str, variant: str, expires: int) -> str:
+    key = get_settings().app_secret_key.encode()
+    message = f"document-file:v1:{document_id}:{variant}:{expires}".encode()
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def sign_document_link(document_id: str, variant: str, now: datetime | None = None) -> tuple[int, str]:
+    """Return (expires, signature) for a document file link.
+
+    The expiry is rounded up to the hour so repeated builds of one result
+    usually produce the same link; refresh_document_links repairs the rest.
+    """
+    now_ts = int((now or datetime.now(timezone.utc)).timestamp())
+    expires = (now_ts // 3600 + 1) * 3600 + get_settings().document_link_ttl_days * 86400
+    return expires, _document_link_signature(document_id, variant, expires)
+
+
+def verify_document_link(document_id: str, variant: str, expires: int | None, signature: str | None) -> bool:
+    if expires is None or not signature:
+        return False
+    if expires < datetime.now(timezone.utc).timestamp():
+        return False
+    return hmac.compare_digest(_document_link_signature(document_id, variant, expires), signature)
+
+
 def current_admin(request: Request, db: Session = Depends(get_db)) -> User:
     raw = request.cookies.get("skip_access")
     if not raw:

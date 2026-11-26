@@ -204,6 +204,11 @@ def test_search_knowledge_sources_include_download_url():
     stored = stored_result["sources"]
     stored_source = next(item for item in stored if item.get("document_id") == uploaded["document_id"])
     assert stored_source["download_url"] == source["download_url"]
+    # The cited link opens from a chat app that holds no SKI session.
+    with TestClient(app) as anonymous:
+        opened = anonymous.get(source["download_url"])
+        assert opened.status_code == 200, opened.text
+        assert opened.content == b"AlphaWidget runs on NODE-42."
 
     # Results cached before URL filtering must also be sanitized at both read
     # boundaries without mutating or deleting the cached record.
@@ -331,3 +336,104 @@ def test_document_file_download_soft_deleted_returns_404():
     assert test_client.delete(f"/api/v1/documents/{doc_id}").status_code == 200
     response = test_client.get(f"/api/v1/documents/{doc_id}/file")
     assert response.status_code == 404
+
+
+def _signed_path(doc_id: str, variant: str = "original", now=None) -> str:
+    from app.security import sign_document_link
+    expires, signature = sign_document_link(doc_id, variant, now=now)
+    query = f"exp={expires}&sig={signature}"
+    if variant != "original":
+        query = f"variant={variant}&{query}"
+    return f"/api/v1/documents/{doc_id}/file?{query}"
+
+
+def test_signed_link_opens_without_session_or_bearer():
+    """A cited link must open when clicked in a browser with no SKI cookie."""
+    from app.services import document_download_url
+    doc_id, payload = _upload(next(client()))
+    with TestClient(app) as anonymous:
+        url = document_download_url(doc_id)
+        response = anonymous.get(url)
+        assert response.status_code == 200, response.text
+        assert response.content == payload
+        # Unsigned requests still need credentials.
+        missing = anonymous.get(f"/api/v1/documents/{doc_id}/file")
+        assert missing.status_code == 401
+        assert missing.json()["error"]["code"] == "AUTH_TOKEN_MISSING"
+
+
+def test_signed_link_lasts_seven_days_and_then_expires():
+    from datetime import datetime, timedelta, timezone
+    from app.security import sign_document_link
+    doc_id, _payload = _upload(next(client()))
+    now = datetime.now(timezone.utc)
+    expires, _signature = sign_document_link(doc_id, "original", now=now)
+    lifetime = expires - now.timestamp()
+    assert timedelta(days=7).total_seconds() <= lifetime <= timedelta(days=7, hours=1).total_seconds()
+    with TestClient(app) as anonymous:
+        stale = anonymous.get(_signed_path(doc_id, now=now - timedelta(days=8)))
+        assert stale.status_code == 401
+        assert stale.json()["error"]["code"] == "DOCUMENT_LINK_EXPIRED"
+
+
+def test_signed_link_is_bound_to_document_and_variant():
+    first_id, _ = _upload(next(client()))
+    other_id, _ = _upload(next(client()))
+    with TestClient(app) as anonymous:
+        signed = _signed_path(first_id)
+        query = signed.split("?", 1)[1]
+        # Same signature on another document.
+        assert anonymous.get(f"/api/v1/documents/{other_id}/file?{query}").status_code == 401
+        # Same signature on another variant.
+        assert anonymous.get(f"{signed}&variant=reference_file").status_code == 401
+        # Tampered expiry.
+        expires = int(query.split("exp=")[1].split("&")[0])
+        assert anonymous.get(signed.replace(f"exp={expires}", f"exp={expires + 86400}")).status_code == 401
+
+
+def test_non_ascii_digit_expiry_is_rejected_not_a_server_error():
+    doc_id, _ = _upload(next(client()))
+    with TestClient(app) as anonymous:
+        response = anonymous.get(f"/api/v1/documents/{doc_id}/file?exp=%C2%B2&sig=x")
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "DOCUMENT_LINK_EXPIRED"
+
+
+def test_bearer_scope_still_applies_on_a_signed_link():
+    """An Agent's token is checked even when the URL also carries a valid signature."""
+    test_client = next(client())
+    doc_id, _ = _upload(test_client)
+    other_id, _ = _upload(test_client)
+    with SessionLocal() as db:
+        other_kb = db.get(Document, other_id).knowledge_base_id
+    token = test_client.post("/api/v1/tokens", json={
+        "name": "wrong-kb-agent", "allowed_knowledge_base_ids": [other_kb],
+        "allowed_tools": ["search_knowledge"]}).json()
+    with TestClient(app) as anonymous:
+        response = anonymous.get(_signed_path(doc_id), headers={"Authorization": f"Bearer {token['token']}"})
+        assert response.status_code == 404
+
+
+def test_expired_link_with_stale_session_cookie_says_link_expired():
+    from datetime import datetime, timedelta, timezone
+    doc_id, _ = _upload(next(client()))
+    with TestClient(app) as anonymous:
+        anonymous.cookies.set("skip_access", "stale-session")
+        response = anonymous.get(_signed_path(doc_id, now=datetime.now(timezone.utc) - timedelta(days=8)))
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "DOCUMENT_LINK_EXPIRED"
+
+
+def test_refresh_document_links_swaps_stale_links_by_document_and_variant():
+    from app.services import refresh_document_links
+    fresh_original = "https://ski.example/api/v1/documents/doc-1/file?exp=200&sig=new"
+    fresh_reference = "https://ski.example/api/v1/documents/doc-1/file?variant=reference_pdf&exp=200&sig=new"
+    answer = ("[S1] https://ski.example/api/v1/documents/doc-1/file?exp=100&sig=old\n"
+              "[S2] https://ski.example/api/v1/documents/doc-1/file?variant=reference_pdf&exp=100&sig=old\n"
+              "[S3] https://ski.example/api/v1/documents/doc-9/file?exp=100&sig=keep")
+    sources = [{"download_url": fresh_reference,
+                "content_file": {"download_url": fresh_original},
+                "reference_file": {"download_url": fresh_reference}}]
+    refreshed = refresh_document_links(answer, sources)
+    assert refreshed == (f"[S1] {fresh_original}\n[S2] {fresh_reference}\n"
+                         "[S3] https://ski.example/api/v1/documents/doc-9/file?exp=100&sig=keep")

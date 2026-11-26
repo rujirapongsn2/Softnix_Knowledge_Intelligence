@@ -131,13 +131,13 @@ JSON Schema อยู่ที่ [`docs/schemas/ski-answer-v1.schema.json`](sch
 
 - `original_filename` — ชื่อไฟล์ตอนอัปโหลด
 - `mime_type` — เช่น `application/pdf`
-- `download_url` — path แบบ root-relative เช่น `/api/v1/documents/{document_id}/file` (หรือ absolute เมื่อตั้ง `PUBLIC_APP_URL`)
+- `download_url` — signed link แบบ root-relative เช่น `/api/v1/documents/{document_id}/file?exp=...&sig=...` (หรือ absolute เมื่อตั้ง `PUBLIC_APP_URL`) เปิดได้ทันทีโดยไม่ต้องมี session หรือ Bearer จนกว่าจะหมดอายุ (7 วัน ปรับได้ด้วย `DOCUMENT_LINK_TTL_DAYS`) ลิงก์ผูกกับเอกสารและ variant นั้น แก้พารามิเตอร์แล้วจะใช้ไม่ได้ ลิงก์ที่หมดอายุหรือถูกแก้จะได้ 401 `DOCUMENT_LINK_EXPIRED` ส่วน `get_sources` จะออกลิงก์ใหม่ให้ทุกครั้ง
 
 หากเอกสาร Markdown มีไฟล์หลักฐานที่แนบผ่าน Ingest API, `references[].file` จะชี้ไปที่ไฟล์อ้างอิง โดยมี `role: "reference_file"` สำหรับ DOCX, DOC, XLSX, XLS หรือ TXT และ `role: "reference_pdf"` สำหรับ PDF เดิม `references[].reference_file` ระบุชื่อ, MIME, สถานะ และลิงก์ไฟล์ ส่วน `references[].content_file` ชี้ Markdown ที่ใช้สร้างดัชนี สำหรับ PDF จะมี `references[].reference_pdf` เป็น alias เดิมด้วย ไฟล์หลักฐานไม่ถูก OCR หรือสร้างดัชนีซ้ำ ลิงก์ใช้ `?variant=reference_file` (PDF เดิมใช้ `?variant=reference_pdf`) และสิทธิ์อ่านแบบเดียวกับไฟล์ต้นฉบับ
 
 ในบล็อกข้อความ «รายละเอียดแหล่งอ้างอิง» ของคำตอบ: ระบบใส่ URL ไฟล์ใน SKI (`download_url`) เมื่อมีไฟล์ต้นฉบับที่เก็บไว้ (PDF หรือข้อความ) — **ไม่ใช้**ลิงก์ OCS / searchlaw / council-of-state จาก `source_uri` ใน citation prose; ถ้าไม่มี `download_url` และไม่มี `source_uri` ที่ปลอดภัย จะแสดงเฉพาะชื่อเอกสาร
 
-Agent backend ต้องเรียก `GET references[].file.download_url` พร้อม header เดียวกับ MCP:
+Chat app แสดง `download_url` ให้ผู้ใช้คลิกตรงๆ ได้ Agent backend ที่ต้องการเข้าถึงไฟล์นอกอายุลิงก์ ส่ง header เดียวกับ MCP ได้:
 
 ```http
 Authorization: Bearer skik_live_...

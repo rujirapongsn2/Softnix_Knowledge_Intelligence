@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     initial_admin_password: str = "change-me-now"
     access_token_minutes: int = 30
     refresh_token_days: int = 7
+    # Lifetime of the signed document links put in cited answers, so a person
+    # can open them from a chat app without a SKI session or Bearer header.
+    document_link_ttl_days: int = 7
     cookie_secure: bool = False
     default_chunk_size: int = 800
     default_chunk_overlap: int = 120

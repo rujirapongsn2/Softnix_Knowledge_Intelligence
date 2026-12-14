@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Callable, Iterator
 
-from sqlalchemy import event, exists, text
+from sqlalchemy import case, event, exists, text
 from sqlalchemy.orm import Query, Session, aliased
 
 from .config import get_settings
@@ -145,7 +145,8 @@ def claim_next_job(db: Session) -> ProcessingJob | None:
             ProcessingJob.status == "queued", ProcessingJob.next_attempt_at <= datetime.utcnow(), ~document_busy,
             # A job whose provider is held waits in the queue untouched until the hold is lifted.
             ProcessingJob.job_type.notin_(held),
-        )).order_by(ProcessingJob.created_at).limit(CLAIM_SCAN_LIMIT)
+        )).order_by(case((ProcessingJob.job_type == JobType.DUPLICATE_KB, ProcessingJob.next_attempt_at),
+                         else_=ProcessingJob.created_at)).limit(CLAIM_SCAN_LIMIT)
         if postgres:
             query = query.with_for_update(skip_locked=True, of=ProcessingJob)
         for job in query.all():

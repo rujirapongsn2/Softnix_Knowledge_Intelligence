@@ -2447,6 +2447,7 @@ def split_legal_text(text: str, chunk_size: int, overlap: int) -> list[tuple[int
 
 def replace_document_chunks(db: Session, document: Document, text: str) -> None:
     settings = get_settings()
+    document.embedding_signature = None
     db.query(DocumentChunk).filter_by(document_id=document.id).delete(synchronize_session=False)
     splitter = split_legal_text if document.document_type in LEGAL_DOCUMENT_TYPES else split_text
     for index, piece in enumerate(splitter(text, settings.default_chunk_size, settings.default_chunk_overlap)):
@@ -2497,6 +2498,13 @@ def link_provisions_to_chunks(db: Session, document: Document) -> int:
     return linked
 
 
+def embedding_signature() -> str:
+    settings = get_settings()
+    profile = (settings.embedding_base_url, settings.embedding_model, settings.embedding_dimension,
+               settings.embedding_document_prefix, settings.embedding_query_prefix)
+    return hashlib.sha256(repr(profile).encode()).hexdigest()
+
+
 def embed_document_chunks(db: Session, document_id: str) -> None:
     """Embed the document's chunks; without an embedding endpoint the stage is skipped (vector search is optional)."""
     chunks = db.query(DocumentChunk).filter_by(document_id=document_id).order_by(DocumentChunk.chunk_index).all()
@@ -2508,6 +2516,7 @@ def embed_document_chunks(db: Session, document_id: str) -> None:
     vectors = client.embed_texts([chunk.content for chunk in chunks], EmbeddingPurpose.DOCUMENT)
     for chunk, vector in zip(chunks, vectors, strict=True):
         chunk.embedding = vector
+    db.get(Document, document_id).embedding_signature = embedding_signature()
     db.flush()
 
 
@@ -2659,7 +2668,7 @@ class _UntilEngineStalls:
         return now - self.moved_at >= self.stall_seconds or now - self.started_at >= self.MAX_STALLS * self.stall_seconds
 
 
-def _ingest_after_own_attempt(engine: LightRAGRetrievalEngine, doc: Document, text: str, title: str) -> str | None:
+def _ingest_after_own_attempt(engine: LightRAGRetrievalEngine, doc: Document, text: str, title: str, check_cancel=None) -> str | None:
     """Ingest, waiting while an earlier attempt of this same document is still in flight in LightRAG.
 
     An attempt that stopped while the provider was out of credits can leave LightRAG still processing the
@@ -2670,6 +2679,8 @@ def _ingest_after_own_attempt(engine: LightRAGRetrievalEngine, doc: Document, te
     """
     deadline = _UntilEngineStalls(engine)
     while True:
+        if check_cancel:
+            check_cancel()
         try:
             return engine.ingest(doc.id, doc.knowledge_base_id, text, title)
         except RetrievalEngineError as exc:
@@ -2693,11 +2704,18 @@ def index_in_engine(db: Session, engine: LightRAGRetrievalEngine, doc: Document,
     title = doc.title or doc.original_filename
     # Bounded parallelism into the remote pipeline (F1): without this cap a bulk upload fans out
     # into enough concurrent upstream LLM calls to exhaust the shared provider budget.
+    def check_cancel():
+        if job.job_type == JobType.DUPLICATE_KB:
+            from .models import KnowledgeCopy
+            if db.query(KnowledgeCopy.cancelled).filter_by(id=job.id).scalar():
+                raise RuntimeError("COPY_CANCELLED")
+
     with _indexing_semaphore:
-        track_id = doc.external_engine_id = _ingest_after_own_attempt(engine, doc, text, title)
+        track_id = doc.external_engine_id = _ingest_after_own_attempt(engine, doc, text, title, check_cancel)
         deadline = _UntilEngineStalls(engine)
         healed = False
         while track_id:
+            check_cancel()
             if deadline.expired():
                 raise RetrievalEngineError("RETRIEVAL_ENGINE_TIMEOUT", "The retrieval engine stopped making progress before indexing this document.")
             track = engine.track_status(track_id)
@@ -2712,12 +2730,18 @@ def index_in_engine(db: Session, engine: LightRAGRetrievalEngine, doc: Document,
                     return
                 track_id = doc.external_engine_id = engine.ingest(doc.id, doc.knowledge_base_id, text, title)
                 continue
-            job.progress_percent = 85
+            if job.job_type != JobType.DUPLICATE_KB:
+                job.progress_percent = 85
             db.commit()
             time.sleep(2)
 
 
-_STANDALONE_JOBS = {JobType.PURGE_REMOTE_INDEX: _run_purge_job, JobType.REBUILD_LEGAL_GRAPH: _run_legal_graph_rebuild_job}
+def _run_copy(db: Session, job: ProcessingJob) -> None:
+    from .duplication import run_copy
+    run_copy(db, job)
+
+
+_STANDALONE_JOBS = {JobType.DUPLICATE_KB: _run_copy, JobType.PURGE_REMOTE_INDEX: _run_purge_job, JobType.REBUILD_LEGAL_GRAPH: _run_legal_graph_rebuild_job}
 
 
 def process_next_job(db: Session) -> bool:

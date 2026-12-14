@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
+import {CopyDrawer, CopyJobs} from "./knowledge-copy.jsx";
 import {DocumentTypeDrawer} from "./document-type-editor.jsx";
 import {useAnchoredMenu} from "./use-anchored-menu.js";
 import {DOCUMENT_TYPE_OPTIONS, documentTypeDescription, documentTypeLabel} from "./document-type-options.js";
@@ -317,7 +318,7 @@ function App() {
   const reloadDocumentsAndQuality = async (includeDeleted = showDeletedDocuments) => {
     await Promise.all([loadKbData(selectedKbId, includeDeleted), loadKnowledgeBaseQuality(selectedKbId)]);
   };
-  useEffect(() => { if (user) loadKbs().catch(showError); }, [user]);
+  useEffect(() => { if (user) loadKbs().catch(showError); }, [user, activeView === "knowledge-bases"]);
   useEffect(() => { setLegalRebuildStatus(null); }, [selectedKbId]);
   useEffect(() => { setKnowledgeBaseQuality(null); setKnowledgeBaseQualityLoading(Boolean(selectedKbId)); if (selectedKbId) { setDocumentOffset(0); setDocumentPreview(null); clearPdfPreview(); setDocumentJobs([]); setDocumentTypeFilter("all"); } }, [selectedKbId]);
   useEffect(() => { if (user) loadKbData(selectedKbId).catch(showError); }, [selectedKbId, user, showDeletedDocuments, legalGraphView, activeView, documentOffset, documentSearch, documentStatusFilter, documentTypeFilter]);
@@ -747,6 +748,11 @@ function App() {
     setViewTrail(current => current.at(-1) === view ? current : pushViewTrail(current, view));
     writeWorkspaceRoute(view, selectedKbId);
   };
+  const openCopyResult = (kbId, file) => {
+    setSelectedKbId(kbId);
+    switchView("documents");
+    if (file) openDocument({id:file.document_id, original_filename:file.filename, title:file.title, mime_type:file.mime_type});
+  };
   const navigateToView = view => {
     setActiveView(view); setDocumentPreview(null); clearPdfPreview();
     setViewTrail(current => pushViewTrail(current, view));
@@ -787,7 +793,7 @@ function App() {
       {message && <Toast body={message.body} type={message.type} isAutoHide={message.type !== "error"} autoHideDuration={5000} dismissLabel={t("ui.dismissNotification")} onDismiss={() => setMessage(null)}/>}
       <CommandPalette open={isCommandPaletteOpen} onClose={closeCommandPalette} items={commandItems} title={t("app.workspaceNavAriaLabel")} searchPlaceholder={t("ui.commandSearchPlaceholder")} searchLabel={t("ui.commandSearchLabel")} noMatchLabel={t("ui.commandNoMatch")}/>
       <WorkflowNavigation activeView={activeView} selectedKb={selectedKb} hasCompletedDocuments={hasCompletedDocuments} viewTrail={viewTrail} onNavigate={navigateToView} onBack={goBack} onNavigateNext={switchView}/>
-      {activeView === "knowledge-bases" && <KnowledgeBases kbs={kbs} selectedKbId={selectedKbId} setSelectedKbId={setSelectedKbId} newKbName={newKbName} setNewKbName={setNewKbName} createKb={createKb} manageKnowledgeBase={manageKnowledgeBase} updateRetrievalConfig={updateRetrievalConfig} updateKnowledgeBaseIcon={updateKnowledgeBaseIcon} renameKnowledgeBase={renameKnowledgeBase} uploadKnowledgeBaseCover={uploadKnowledgeBaseCover} deleteKnowledgeBaseCover={deleteKnowledgeBaseCover} canManageRetrieval={isAdmin} canEditKb={canEditKb} onContinue={() => switchView("documents")}/>}
+      {activeView === "knowledge-bases" && <KnowledgeBases actorId={user.id} onOpenCopy={openCopyResult} refresh={loadKbs} kbs={kbs} selectedKbId={selectedKbId} setSelectedKbId={setSelectedKbId} newKbName={newKbName} setNewKbName={setNewKbName} createKb={createKb} manageKnowledgeBase={manageKnowledgeBase} updateRetrievalConfig={updateRetrievalConfig} updateKnowledgeBaseIcon={updateKnowledgeBaseIcon} renameKnowledgeBase={renameKnowledgeBase} uploadKnowledgeBaseCover={uploadKnowledgeBaseCover} deleteKnowledgeBaseCover={deleteKnowledgeBaseCover} canManageRetrieval={isAdmin} canEditKb={canEditKb} onContinue={() => switchView("documents")}/>}
       {activeView === "documents" && (
         <Documents canReindex={isAdmin} canEdit={canEditKb(selectedKb)} selectedKb={selectedKb} documents={documents} documentTotal={documentTotal} documentOffset={documentOffset} setDocumentOffset={setDocumentOffset} documentSearch={documentSearch} setDocumentSearch={setDocumentSearch} documentStatusFilter={documentStatusFilter} setDocumentStatusFilter={setDocumentStatusFilter} documentTypeFilter={documentTypeFilter} setDocumentTypeFilter={setDocumentTypeFilter} documentsLoading={documentsLoading} hasCompletedDocuments={hasCompletedDocuments} knowledgeBaseQuality={knowledgeBaseQuality} knowledgeBaseQualityLoading={knowledgeBaseQualityLoading} loadKnowledgeBaseQualityPage={offset => loadKnowledgeBaseQuality(selectedKbId, offset).catch(showError)} showDeletedDocuments={showDeletedDocuments} setShowDeletedDocuments={setShowDeletedDocuments} uploadFile={uploadFile} setUploadFile={setUploadFile} uploadTitle={uploadTitle} setUploadTitle={setUploadTitle} uploadDocumentType={uploadDocumentType} setUploadDocumentType={setUploadDocumentType} documentTemplates={documentTemplates} uploadTemplateId={uploadTemplateId} setUploadTemplateId={setUploadTemplateId} uploadMetadata={uploadMetadata} setUploadMetadata={setUploadMetadata} createDocumentTemplate={createDocumentTemplate} updateDocumentTemplate={updateDocumentTemplate} deactivateDocumentTemplate={deactivateDocumentTemplate} activateDocumentTemplate={activateDocumentTemplate} renameDocumentTemplate={renameDocumentTemplate} duplicateDocumentTemplate={duplicateDocumentTemplate} purgeDocumentTemplate={purgeDocumentTemplate} uploadDocument={uploadDocument} isUploading={isUploading} openDocument={openDocument} extractLegalMetadata={extractLegalMetadata} saveLegalMetadata={saveLegalMetadata} deleteLegalMetadata={deleteLegalMetadata} reprocessDocument={reprocessDocument} deleteDocument={deleteDocument} restoreDocument={restoreDocument} downloadOriginalDocument={downloadOriginalDocument} exportKnowledgeBaseMetadata={exportKnowledgeBaseMetadata} exportDocumentMetadata={exportDocumentMetadata} previewOriginalDocument={previewOriginalDocument} pdfPreview={pdfPreview} onClosePdfPreview={closePdfPreview} reindexEmbeddings={reindexEmbeddings} refreshDocuments={() => reloadDocumentsAndQuality().catch(showError)} documentPreview={documentPreview} documentJobs={documentJobs} documentJobPolling={documentJobPolling} documentJobPollError={documentJobPollError} legalInstruments={legalInstruments} resolveLegalRegistry={resolveLegalRegistry} updateLegalInstrument={updateLegalInstrument} entities={entities} relationships={relationships} addEntity={addEntity} addRelationship={addRelationship} impact={impact} analyzeImpact={analyzeImpact} syncGraphFromDocuments={syncGraphFromDocuments} refreshGraph={() => loadKbData(selectedKbId).catch(showError)} isLegalGraph={isLegalGraph} legalGraphView={legalGraphView} setLegalGraphView={setLegalGraphView} queueLegalGraphRebuild={queueLegalGraphRebuild} legalRebuildStatus={legalRebuildStatus} reviewLegalRelationship={reviewLegalRelationship} onClosePreview={closePreview} onCreateKb={() => switchView("knowledge-bases")} onSearch={() => switchView("search")} onExplore={() => switchView("explore")}/>
       )}
@@ -808,13 +814,13 @@ function App() {
       )}
       {activeView === "mcp-tokens" && isAdmin && <McpTokensView selectedKb={selectedKb} knowledgeBases={kbs} tokens={tokens} auditLogs={auditLogs} loadAccess={loadAccess} createMcpToken={createMcpToken} rotateMcpToken={rotateMcpToken} changeTokenState={changeTokenState}/>}
       {activeView === "ingest-tokens" && isAdmin && <IngestTokensView selectedKb={selectedKb} knowledgeBases={kbs} tokens={tokens} auditLogs={auditLogs} loadAccess={loadAccess} createMcpToken={createMcpToken} rotateMcpToken={rotateMcpToken} changeTokenState={changeTokenState}/>}
-      {activeView === "system-status" && userRoleLevel >= ROLE_LEVEL.manager && <SystemStatusView />}
+      {activeView === "system-status" && userRoleLevel >= ROLE_LEVEL.manager && <SystemStatusView onOpenCopy={openCopyResult} refresh={loadKbs}/>}
       {activeView === "logs" && userRoleLevel >= ROLE_LEVEL.manager && <LoggingView transactions={transactionLogs} traces={traceLogs} loadTransactions={loadTransactionLogs} loadTraces={loadTraceLogs} hasMoreTransactions={Boolean(transactionCursor)} hasMoreTraces={Boolean(traceCursor)} onOpenAuditDocument={item => { setSelectedKbId(item.knowledge_base.id); switchView("documents"); openDocument({id: item.document.id, title: item.document.title, original_filename: item.document.filename}); }}/>}
     </div>
   </AppShell></Theme>;
 }
 
-function SystemStatusView() {
+function SystemStatusView({onOpenCopy, refresh}) {
   const {t} = useLanguage();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -887,6 +893,7 @@ function SystemStatusView() {
 
     {error && <p className="inline-error access-error" role="alert">{error}</p>}
 
+    <CopyJobs api={api} refresh={refresh} onOpen={onOpenCopy}/>
     {(credits || holds.length > 0) && <section className="content-section">
       <div className="section-title"><div><h2>{t("systemStatus.providersTitle")}</h2></div></div>
       {holds.map(hold => <p key={hold.provider} className="inline-error" role="alert">{t("systemStatus.providerHeld", {provider: hold.provider, code: hold.reason_code, since: new Date(hold.held_since).toLocaleString()})}</p>)}
@@ -1407,11 +1414,14 @@ function KnowledgeBaseIconPicker({knowledgeBase, onChange}) {
   return <details ref={pickerRef} className="kb-icon-picker"><summary><KnowledgeBaseIcon knowledgeBase={knowledgeBase} size={16}/><span>{t("kb.icon.change")}</span></summary><div className="kb-icon-palette" role="group" aria-label={t("kb.icon.pickerLabel", {name: knowledgeBase.name})}>{KB_ICON_OPTIONS.map(option => <button key={option.id} type="button" className={option.id === selectedIcon ? "selected" : ""} aria-label={t(`kb.icon.${option.id}`)} title={t(`kb.icon.${option.id}`)} aria-pressed={option.id === selectedIcon} disabled={isSaving} onClick={() => selectIcon(option.id)}><KnowledgeBaseIcon knowledgeBase={knowledgeBase} icon={option.id} size={18}/></button>)}</div></details>;
 }
 
-function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kbs, selectedKbId, setSelectedKbId, newKbName, setNewKbName, createKb, manageKnowledgeBase, updateRetrievalConfig, updateKnowledgeBaseIcon, renameKnowledgeBase, uploadKnowledgeBaseCover, deleteKnowledgeBaseCover, onContinue}) {
+function KnowledgeBases({actorId, onOpenCopy, refresh, canManageRetrieval = false, canEditKb = () => false, kbs, selectedKbId, setSelectedKbId, newKbName, setNewKbName, createKb, manageKnowledgeBase, updateRetrievalConfig, updateKnowledgeBaseIcon, renameKnowledgeBase, uploadKnowledgeBaseCover, deleteKnowledgeBaseCover, onContinue}) {
   const {t} = useLanguage();
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [isCreating, setIsCreating] = useState(false);
+  const [copying, setCopying] = useState(null);
+  const [latestCopy, setLatestCopy] = useState(null);
+  const closeCopy = useCallback(() => setCopying(null), []);
   const [renamingKb, setRenamingKb] = useState(null);
   const [coverSavingId, setCoverSavingId] = useState("");
   const [hubView, setHubView] = useState(() => { try { return window.localStorage.getItem("kb.hub.view") === "table" ? "table" : "cards"; } catch { return "cards"; } });
@@ -1446,6 +1456,7 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
         <label className="native-field">{t("common.status")}<select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">{t("common.allStatuses")}</option><option value="active">{t("common.active")}</option><option value="draft">{t("kb.status.draft")}</option><option value="disabled">{t("status.disabled.label")}</option></select></label>
       </div>
     </section>
+    <CopyJobs api={api} onOpen={onOpenCopy} latest={latestCopy} refresh={refresh}/>
     <div className="kb-hub-heading"><div className="kb-hub-heading-text"><h2>{t("kb.hub.heading")}</h2><p>{kbs.length ? t("kb.hub.shownCount", {shown: visibleKnowledgeBases.length, total: kbs.length}) : t("kb.hub.createFirst")}</p></div><div className="kb-hub-view-toggle" role="group" aria-label={t("kb.hub.viewToggleLabel")}>
       <button type="button" className={hubView === "cards" ? "selected" : ""} aria-pressed={hubView === "cards"} onClick={() => changeHubView("cards")}><SquaresFour weight="regular" size={16}/><span>{t("kb.hub.view.cards")}</span></button>
       <button type="button" className={hubView === "table" ? "selected" : ""} aria-pressed={hubView === "table"} onClick={() => changeHubView("table")}><Rows weight="regular" size={16}/><span>{t("kb.hub.view.table")}</span></button>
@@ -1469,6 +1480,7 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
               <td><div className="row-actions">
                 <Button label={t("kb.hub.open") } size="sm" variant="ghost" onClick={() => openKnowledgeBase(kb)}/>
                 {canEditKb(kb) && <><Button label={t("common.rename")} size="sm" variant="ghost" onClick={() => setRenamingKb(kb)}/>
+                {kb.status !== "disabled" && <Button label={t("copy.action")} size="sm" variant="ghost" onClick={() => setCopying(kb)}/>}
                 {kb.status === "active" ? <Button label={t("common.disable")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "disable")}/> : <Button label={t("common.activate")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "activate")}/>}
                 <Button label={t("common.delete")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "delete")}/></>}
               </div></td>
@@ -1508,6 +1520,7 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
         <div className="kb-hub-actions">
           {canEditKb(kb) && <KnowledgeBaseIconPicker knowledgeBase={kb} onChange={updateKnowledgeBaseIcon}/>}
           {canEditKb(kb) && <><Button label={t("common.rename")} size="sm" variant="ghost" onClick={() => setRenamingKb(kb)}/>
+                {kb.status !== "disabled" && <Button label={t("copy.action")} size="sm" variant="ghost" onClick={() => setCopying(kb)}/>}
           {kb.status === "active" ? <Button label={t("common.disable")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "disable")}/> : <Button label={t("common.activate")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "activate")}/>}
           <Button label={t("common.delete")} size="sm" variant="ghost" onClick={() => manageKnowledgeBase(kb, "delete")}/></>}
         </div>
@@ -1515,6 +1528,7 @@ function KnowledgeBases({canManageRetrieval = false, canEditKb = () => false, kb
       </article>)}
     </section>
     {kbs.length > 0 && !visibleKnowledgeBases.length && <EmptyState isCompact title={t("kb.hub.noMatch.title")} description={t("kb.hub.noMatch.description")}/>}
+    {copying && <CopyDrawer actorId={actorId} api={api} source={copying} onClose={closeCopy} onStart={job => { setLatestCopy(job); closeCopy(); }}/>}
     {renamingKb && <RenameKnowledgeBaseDialog knowledgeBase={renamingKb} onClose={() => setRenamingKb(null)} onSave={async (name, description) => { const ok = await renameKnowledgeBase(renamingKb, name, description); if (ok) setRenamingKb(null); }}/>}
   </>;
 }

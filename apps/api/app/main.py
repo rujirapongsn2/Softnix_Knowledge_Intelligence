@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .audit import record_audit, record_mcp_error_trace, record_retrieval_execution
+from .duplication import router as duplication_router
 from .audit_logs import document_audit_page
 from .db import Base, engine, get_db, RequestLogSessionLocal, SessionLocal
 from .graph_store import Neo4jGraphStore
@@ -54,6 +55,7 @@ from .services import DEFAULT_RETRIEVAL_CONFIG, DocumentExists, analyze_impact, 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Softnix Knowledge Intelligence Platform", version="0.1.0")
+app.include_router(duplication_router)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8080", "http://localhost:8081"], allow_credentials=True,
                    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 

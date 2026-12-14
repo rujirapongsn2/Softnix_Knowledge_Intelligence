@@ -181,6 +181,7 @@ class Document(Timestamped, Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     legal_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    embedding_signature: Mapped[str | None] = mapped_column(String(64), nullable=True)
     quality_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     quality_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     quality_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -325,6 +326,7 @@ class LegalInstrumentRelation(Timestamped, Base):
 
 class JobType(StrEnum):
     """Every kind of work the worker runs. Values are the strings already stored in ``processing_jobs``."""
+    DUPLICATE_KB = "DUPLICATE_KB"
     PROCESS_DOCUMENT = "PROCESS_DOCUMENT"
     REPROCESS_DOCUMENT = "REPROCESS_DOCUMENT"
     RESTORE_DOCUMENT = "RESTORE_DOCUMENT"
@@ -546,3 +548,29 @@ class QueryFeedback(Base):
     rating: Mapped[int] = mapped_column(Integer)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class KnowledgeCopy(Base):
+    __tablename__ = "knowledge_copies"
+    __table_args__ = (UniqueConstraint("actor_id", "request_key", name="uq_copy_request"),)
+    request_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    id: Mapped[str] = mapped_column(ForeignKey("processing_jobs.id"), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(36), index=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("knowledge_bases.id"))
+    target_id: Mapped[str] = mapped_column(ForeignKey("knowledge_bases.id"), unique=True)
+    mode: Mapped[str] = mapped_column(String(20))
+    options: Mapped[dict] = mapped_column(JSON)
+    template_ids: Mapped[dict] = mapped_column(JSON)
+    cancelled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CopyItem(Base):
+    __tablename__ = "knowledge_copy_items"
+    job_id: Mapped[str] = mapped_column(ForeignKey("knowledge_copies.id"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    target_id: Mapped[str] = mapped_column(String(36), unique=True, default=uuid4)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    error: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    source_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    remote_started: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -294,14 +294,21 @@ class LightRAGRetrievalEngine(RetrievalEngine):
 
     def delete_remote_document(self, remote_document_id: str) -> None:
         """Delete one failed LightRAG source and wait until it is gone."""
+        self.delete_remote_documents([remote_document_id])
+
+    def delete_remote_documents(self, remote_ids: list[str]) -> None:
+        """Submit one batch and verify the entire batch with one registry scan per poll."""
+        pending = set(remote_ids)
+        if not pending:
+            return
         result = self._request("DELETE", "/documents/delete_document", json={
-            "doc_ids": [remote_document_id], "delete_file": False, "delete_llm_cache": True,
+            "doc_ids": sorted(pending), "delete_file": False, "delete_llm_cache": True,
         })
         if result.get("status") == "busy":
             raise RetrievalEngineError("RETRIEVAL_ENGINE_BUSY", "LightRAG refused the delete while its pipeline is busy.")
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
-            if self.get_remote_document(remote_document_id) is None:
+            if pending.isdisjoint(row.get("id") for row in self.list_remote_documents()):
                 return
             time.sleep(0.25)
         raise RuntimeError("RETRIEVAL_ENGINE_TIMEOUT")

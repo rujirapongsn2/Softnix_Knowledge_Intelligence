@@ -961,6 +961,27 @@ function SystemStatusView() {
           detail={t("systemStatus.failedDetail")}
         />
       </div>
+      {metrics.failed_document_groups?.length > 0 && (
+        <details className="current-failures">
+          <summary>{t("systemStatus.failedGroups")}</summary>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr>
+                <th>{t("systemStatus.colKnowledgeBase")}</th>
+                <th>{t("systemStatus.errorCol")}</th>
+                <th>{t("systemStatus.totalDocs")}</th>
+              </tr></thead>
+              <tbody>{metrics.failed_document_groups.map(row => (
+                <tr key={JSON.stringify([row.knowledge_base_id, row.error_code])}>
+                  <td>{metrics.knowledge_bases[row.knowledge_base_id] || "—"}</td>
+                  <td><code>{row.error_code || "—"}</code></td>
+                  <td>{row.count}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </section>
 
     <section className="content-section">
@@ -968,7 +989,10 @@ function SystemStatusView() {
         <div className="section-title error-timeline-heading">
           <div>
             <h2>{t("systemStatus.errorsTitle")}</h2>
-            <p className="section-copy">{t("systemStatus.errorsHelp")}</p>
+            <p className="section-copy">
+              <strong>{t("systemStatus.failedJobsAllTime", {count: metrics.jobs_by_status ? metrics.jobs_by_status.failed ?? 0 : "—"})}</strong>
+              {" · "}{t("systemStatus.errorsHelp")}
+            </p>
           </div>
           <div className="error-timeline-controls">
             <div className="error-timeline-range" role="group" aria-label={t("systemStatus.timeline.range")}>

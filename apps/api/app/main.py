@@ -302,13 +302,19 @@ def system_dashboard(timeline_range: str = Query("30d", alias="range"), user: Us
     visible_kb_ids = kb_ids_in_group_scope(db, user)
 
     doc_q = db.query(Document).filter(Document.knowledge_base_id.in_(visible_kb_ids))
-    doc_status_counts = {
-        str(row[0]): int(row[1])
-        for row in doc_q.with_entities(Document.status, func.count(Document.id)).group_by(Document.status).all()
-    }
-    # "Total documents" means live documents — soft-deleted rows are tracked
-    # separately in documents_by_status but must not inflate the headline.
-    total_docs = doc_q.filter(Document.live()).count()
+    # Keep raw status totals for compatibility. Only live documents contribute to headlines.
+    counts = (doc_q.with_entities(Document.status, func.count(Document.id),
+                                  func.count(Document.id).filter(Document.live()))
+              .group_by(Document.status).all())
+    doc_status_counts = {status: total for status, total, _ in counts}
+    live_counts = {status: live for status, _, live in counts}
+    total_docs = sum(live_counts.values())
+    failed_groups = (
+        doc_q.filter(Document.live(), Document.status == "failed")
+        .with_entities(Document.knowledge_base_id, Document.error_code, func.count(Document.id))
+        .group_by(Document.knowledge_base_id, Document.error_code)
+        .order_by(func.count(Document.id).desc(), Document.knowledge_base_id, Document.error_code)
+    )
 
     job_q = db.query(ProcessingJob).filter(ProcessingJob.knowledge_base_id.in_(visible_kb_ids))
     job_status_counts = {
@@ -392,8 +398,12 @@ def system_dashboard(timeline_range: str = Query("30d", alias="range"), user: Us
             "documents_by_status": doc_status_counts,
             "jobs_by_status": job_status_counts,
             "in_queue_count": job_status_counts.get("queued", 0) + job_status_counts.get("running", 0),
-            "completed_count": doc_status_counts.get("completed", 0),
-            "failed_count": doc_status_counts.get("failed", 0),
+            "completed_count": live_counts.get("completed", 0),
+            "failed_count": live_counts.get("failed", 0),
+            "failed_document_groups": [
+                {"knowledge_base_id": kb_id, "error_code": code, "count": count}
+                for kb_id, code, count in failed_groups
+            ],
             "error_timeline": error_timeline(job_q, timeline_range, get_settings().dashboard_timezone),
             "rejections": rejections,
             "active_jobs": active_jobs,

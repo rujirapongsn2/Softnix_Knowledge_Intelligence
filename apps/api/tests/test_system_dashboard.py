@@ -141,7 +141,11 @@ def test_dashboard_manager_scope_excludes_other_tenants():
 
     from app.db import SessionLocal
     with SessionLocal() as db:
-        seed_document(db, scoped["id"], status="completed", title="inside")
+        recovered = seed_document(db, scoped["id"], status="completed", title="inside")
+        seed_job(db, scoped["id"], recovered, status="failed", error_code="OCR_CHAIN_FAILED")
+        seed_job(db, scoped["id"], recovered, status="failed", error_code="OCR_CHAIN_FAILED")
+        seed_job(db, scoped["id"], recovered, status="completed")
+        seed_document(db, scoped["id"], status="failed", deleted=True, title="deleted-failure")
         seed_document(db, scoped["id"], status="failed", error_code="RETRIEVAL_ENGINE_REJECTED", title="inside-failed")
         # mirrors DELETE /documents/{id}: sets deleted_at AND status="deleted"
         seed_document(db, scoped["id"], status="deleted", deleted=True, title="inside-deleted")
@@ -167,6 +171,10 @@ def test_dashboard_manager_scope_excludes_other_tenants():
     assert metrics["total_documents"] == 3  # 1 completed + 2 failed, soft-deleted excluded
     assert metrics["completed_count"] == 1
     assert metrics["failed_count"] == 2
+    assert metrics["jobs_by_status"]["failed"] == 3
+    assert metrics["failed_document_groups"] == [
+        {"knowledge_base_id": scoped["id"], "error_code": "RETRIEVAL_ENGINE_REJECTED", "count": 2}
+    ]
     assert metrics["in_queue_count"] == 1  # scoped queued job, not the foreign running one
 
     # KB name map never leaks the foreign tenant
@@ -176,9 +184,9 @@ def test_dashboard_manager_scope_excludes_other_tenants():
     rejection_files = {r["filename"] for r in metrics["rejections"]}
     assert rejection_files == {"inside-rejected.pdf"}, rejection_files
 
-    # the error chart only counts the scoped failure
+    # History includes the recovered document, but excludes other tenants.
     totals = {row["error_code"]: row["failed"] for row in metrics["error_timeline"]["totals"]}
-    assert totals == {"RETRIEVAL_ENGINE_REJECTED": 1}
+    assert totals == {"RETRIEVAL_ENGINE_REJECTED": 1, "OCR_CHAIN_FAILED": 2}
 
 
 def test_dashboard_admin_sees_all_and_groups_degraded_status():

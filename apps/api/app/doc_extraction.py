@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import logging
+import subprocess
 
-from .ocr_chain import build_recognizer
+from .ocr_chain import OcrChainError, build_recognizer
 
 ProgressCallback = Callable[[str, int], None]
 
@@ -38,6 +40,26 @@ def anydoc_supports(path: str | Path) -> bool:
     return Path(path).suffix.lower() in _ANYDOC_EXTENSIONS
 
 
+def _blank_pdf_page(path: Path, page: int) -> bool:
+    """Confirm an empty scan independently after OCR returned no text. Fail closed."""
+    if page < 1:
+        return False
+    try:
+        result = subprocess.run(
+            ["pdftoppm", "-gray", "-scale-to", "1600", "-f", str(page), "-l", str(page), str(path)],
+            capture_output=True, check=True, timeout=15,
+        )
+        magic, size, depth, pixels = result.stdout.split(b"\n", 3)
+        width, height = map(int, size.split())
+        if magic != b"P5" or depth != b"255" or len(pixels) != width * height or min(width, height) < 500:
+            return False
+        # Allow isolated scanner specks, but keep faint marks and sparse text for review.
+        return (sum(pixels.translate(bytes(i < 210 for i in range(256)))) <= 40
+                and sum(pixels.translate(bytes(i < 240 for i in range(256)))) <= 200)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def extract_document_text(document, *, on_progress: ProgressCallback | None = None) -> str:
     """Convert one uploaded file to Markdown via anydoc + OCR chain.
 
@@ -58,10 +80,19 @@ def extract_document_text(document, *, on_progress: ProgressCallback | None = No
     if on_progress:
         on_progress("anydoc_convert", 10)
 
-    # The pyo3 binding accepts a plain callable (image, page) -> str, so
-    # hand it the bound method rather than the chain object itself.
     recognizer = build_recognizer(on_progress=on_progress)
-    markdown = _anydoc.to_markdown_with_ocr(data, fmt, recognizer.recognize)
+
+    def recognize(image: bytes, page: int) -> str:
+        try:
+            return recognizer.recognize(image, page)
+        except OcrChainError as exc:
+            if (path.suffix.lower() == ".pdf" and any(a.endswith(": empty result") for a in exc.attempts)
+                    and _blank_pdf_page(path, page)):
+                logging.getLogger(__name__).info("Skipping blank scan on page %s", page)
+                return ""
+            raise
+
+    markdown = _anydoc.to_markdown_with_ocr(data, fmt, recognize)
 
     if path.suffix.lower() == ".pdf":
         gate = _repair_or_flag_pdf_text(markdown)

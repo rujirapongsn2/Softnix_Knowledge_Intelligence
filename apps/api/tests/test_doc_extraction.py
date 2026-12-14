@@ -89,3 +89,34 @@ def test_non_pdf_skips_the_gate(monkeypatch, tmp_path):
     monkeypatch.setattr(doc_extraction, "_anydoc", fake)
     text = extract_document_text(_document(tmp_path, "a.docx"))
     assert text == "plain docx text"
+
+
+@pytest.mark.parametrize("ink,skip", [(0, True), (50, False)])
+def test_failed_ocr_only_skips_verified_blank_scan(monkeypatch, tmp_path, ink, skip):
+    fake = _FakeAnydoc()
+    monkeypatch.setattr(doc_extraction, "ANYDOC_AVAILABLE", True)
+    monkeypatch.setattr(doc_extraction, "_anydoc", fake)
+
+    def fail(image, page):
+        raise doc_extraction.OcrChainError(["softnix: empty result"])
+
+    monkeypatch.setattr(doc_extraction, "build_recognizer", lambda **kw: SimpleNamespace(recognize=fail))
+    extract_document_text(_document(tmp_path, "scan.pdf"))
+    callback = fake.calls[0][2]
+
+    def render(args, **kw):
+        assert args[args.index("-f") + 1] == args[args.index("-l") + 1] == "2"
+        return SimpleNamespace(stdout=b"P5\n1000 1600\n255\n" + bytes(ink) + b"\xff" * (1600000 - ink))
+
+    monkeypatch.setattr(doc_extraction.subprocess, "run", render)
+    if skip:
+        assert callback(b"scan", 2) == ""
+    else:
+        with pytest.raises(doc_extraction.OcrChainError):
+            callback(b"scan", 2)
+
+
+@pytest.mark.parametrize("output", [b"", b"P5\n1000 1600\n255\ntruncated"])
+def test_blank_detection_rejects_invalid_renders(monkeypatch, output):
+    monkeypatch.setattr(doc_extraction.subprocess, "run", lambda *args, **kw: SimpleNamespace(stdout=output))
+    assert not doc_extraction._blank_pdf_page(Path("file.pdf"), 1)

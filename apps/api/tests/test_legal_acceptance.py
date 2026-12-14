@@ -196,7 +196,10 @@ def test_scenario_5_unreviewed_suggestion_has_no_retrieval_effect_until_approved
     document_ids = {source["document_id"] for source in payload["sources"]}
     assert act_id in document_ids
     assert amendment_id in document_ids
-    assert payload["warnings"] == []
+    # The texts differ (60 vs 90 days). Report this without treating the suggested
+    # relationship as verified or claiming either version supersedes the other.
+    assert [w["code"] for w in payload["warnings"]] == ["PROVISION_TERMS_DIFFER"]
+    assert set(payload["warnings"][0]["document_ids"]) == {act_id, amendment_id}
 
 
 def test_scenario_4_regression_general_document_type_query_is_unaffected():

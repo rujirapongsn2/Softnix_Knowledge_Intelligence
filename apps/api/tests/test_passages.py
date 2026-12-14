@@ -287,3 +287,46 @@ def test_abstention_does_not_present_retrieved_sources_as_its_citations():
     assert "แหล่งอ้างอิง: [S1] [S2]" not in answer
     assert "[S1] Doc 1" in answer
     assert apply_answer_reference_contract({"answer": answer, "sources": sources})["claims"] == []
+
+
+def test_explicit_document_title_and_version_scope():
+    from app.passages import explicit_title_ids
+    rows = [("a", "มาตรา ๕๖ ตวิ (draft 1)", "draft.md"),
+            ("b", "มาตรา ๕๖ ตวิ (final)", "final.md")]
+    assert explicit_title_ids("ตามเอกสารมาตรา 56 ตวิ (DRAFT 1) ต้องทำอย่างไร", rows) == {"a"}
+    assert explicit_title_ids("เปรียบเทียบมาตรา 56 ตวิ (final) กับฉบับก่อน", rows) == set()
+    assert explicit_title_ids("ตามเอกสารมาตรา 56 ตวิ", rows) == set()
+    assert explicit_title_ids("ตามเอกสารมาตรา 56 ตวิ (final)", rows + [("c", rows[1][1], "")]) == {"b", "c"}
+    assert explicit_title_ids("ตามเอกสาร Report number 111", [("d", "Report number 11", "")]) == set()
+
+
+def test_merge_same_document_only_and_keep_local_locator():
+    from app.passages import distinct_passages
+    remote = dict(document_id="a", chunk_id="1", excerpt="ภายใน\n180 วัน")
+    local = dict(remote, chunk_index=0, chunk_id="uuid", excerpt="ภายใน 180 วัน")
+    different = dict(local, chunk_id="next", excerpt="ไม่น้อยกว่า 180 วัน")
+    other = dict(remote, document_id="b")
+    result = distinct_passages([remote, other, local, different])
+    assert [s["chunk_id"] for s in result] == ["uuid", "1", "next"]
+    assert [s["citation_id"] for s in result] == ["S1", "S2", "S3"]
+
+
+def test_compare_bounds_values_and_conditions_per_provision():
+    from app.passages import conflicting_terms
+    a = dict(document_id="a", section_kind="มาตรา", section_number="๕๖", excerpt="ภายใน ๑๘๐ วัน")
+    b = dict(a, document_id="b", section_number="56", excerpt="ภายใน 180 วัน")
+    assert not conflicting_terms([a, b])
+    for text in ("ไม่น้อยกว่า 180 วัน", "ภายใน 90 วัน", "ภายใน 180 วันนับแต่ได้รับคำสั่ง"):
+        changed = dict(b, excerpt=text)
+        assert conflicting_terms([a, changed]) == {"a", "b"}
+        assert not conflicting_terms([a, dict(changed, section_number="57")])
+        assert not conflicting_terms([a, dict(changed, document_id="a")])
+
+
+def test_version_qualifier_must_share_subject_and_not_select_an_unrelated_final():
+    from app.passages import explicit_title_ids
+    rows = [("a", "Payroll policy (final)", "payroll.pdf"),
+            ("b", "Holiday policy (draft)", "holiday.pdf")]
+    assert explicit_title_ids("document sales (final)", rows) == set()
+    assert explicit_title_ids("file Payroll (final)", rows) == {"a"}
+    assert explicit_title_ids("file Payroll policy (final) vs Holiday policy (draft)", rows) == set()

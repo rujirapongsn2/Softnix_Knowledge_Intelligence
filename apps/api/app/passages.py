@@ -1,5 +1,6 @@
 """Query-focused passage selection without dropping short clauses or their exceptions."""
 from collections import Counter
+from collections.abc import Iterable
 from difflib import SequenceMatcher
 import math
 import re
@@ -126,3 +127,69 @@ def named_document_ids(query: str, identities: list[tuple[str, str, str]]) -> li
     best = max(score for score, _ in matches)
     selected = [doc_id for score, doc_id in matches if score == best]
     return selected if len(selected) <= 5 else None
+
+
+def explicit_title_ids(query: str, identities: Iterable[tuple[str, str | None, str]]) -> set[str]:
+    """Accept a whole, distinctive title or an explicit version suffix, never a fuzzy best hit."""
+    if re.search(r"เปรียบเทียบ|เทียบกับ|ระหว่าง|ต่างกัน|แตกต่าง|\b(compare|versus|vs)\b", query, re.I):
+        return set()
+
+    def canonical(value: str) -> str:
+        return " ".join(value.translate(_DIGITS).casefold().split())
+
+    value = canonical(query)
+    matches, versions = set(), set()
+    qualifiers = set(re.findall(r"\(([^()]{3,})\)", value))
+    for doc_id, title, filename in identities:
+        for label in (title, filename):
+            name = canonical(label or "")
+            if not name:
+                continue
+            quoted = f'"{name}"' in value or f'“{name}”' in value
+            if name in value and (quoted or len(name) >= 12):
+                # A shared title stem followed by a version qualifier is not an exact match.
+                left = r"(?<![a-z0-9])" if re.match("[a-z0-9]", name) else ""
+                right = r"(?![a-z0-9])" if re.search("[a-z0-9]$", name) else ""
+                if re.search(left + re.escape(name) + right + r"(?!\s*\()", value):
+                    matches.add(doc_id)
+            if not qualifiers:
+                continue
+            suffix = re.search(r"\(([^()]+)\)(?:\.\w+)?$", name)
+            if suffix and suffix[1] in qualifiers:
+                # Require a shared subject. A generic "(final)" alone may identify an unrelated file.
+                subject = name[:suffix.start()].strip()
+                prefix = value.split(f"({suffix[1]})", 1)[0].rstrip()
+                if any(subject.startswith(prefix[i:]) for i in range(max(0, len(prefix) - len(subject)), len(prefix) - 3)
+                       if i == 0 or prefix[i-1].isspace()):
+                    versions.add(doc_id)
+    return matches or versions
+
+
+def distinct_passages(sources: list[dict]) -> list[dict]:
+    """Prefer a local chunk locator over an equivalent remote excerpt."""
+    unique = {}
+    for source in sources:
+        text = " ".join((source.get("excerpt") or "").split())
+        key = (source["document_id"], text, None if text else source.get("chunk_id"))
+        previous = unique.get(key)
+        if previous is None or (previous.get("chunk_index") is None and source.get("chunk_index") is not None):
+            unique[key] = source
+    return [{**item, "citation_id": f"S{i}"} for i, item in enumerate(unique.values(), 1)]
+
+
+def conflicting_terms(sources: list[dict]) -> set[str]:
+    """Flag potential differences across documents on the same provision, without deciding validity."""
+    groups = {}
+    for source in sources:
+        if not source.get("section_number"):
+            continue
+        key = (source.get("section_kind"), str(source["section_number"]).translate(_DIGITS).strip())
+        text = " ".join((source.get("excerpt") or "").translate(_DIGITS).casefold().split())
+        terms = re.findall(
+            r"ไม่น้อยกว่า|ไม่เกิน|อย่างน้อย|อย่างมาก|ภายใน|(?:นับแต่|เว้นแต่|หาก|ในกรณีที่|เมื่อ)[^,.;\n]{1,35}|"
+            r"ห้าม|ต้อง|อาจ|ไม่นานกว่า|at least|no more than|within|unless|"
+            r"(?:(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|ร้อย|พัน|หมื่น|แสน|ล้าน|ยี่|เอ็ด)+|[0-9]+(?:[.,][0-9]+)*)\s*(?:วัน|เดือน|ปี|บาท|ชั่วโมง|%|days?|years?)|"
+            r"[0-9]+(?:[.,][0-9]+)*", text)
+        groups.setdefault(key, {}).setdefault(source["document_id"], []).extend(terms)
+    return {doc_id for group in groups.values() if len({tuple(v) for v in group.values()}) > 1
+            for doc_id in group}

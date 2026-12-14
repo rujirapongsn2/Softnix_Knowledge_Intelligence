@@ -196,3 +196,12 @@ def test_lightrag_adapter_requires_single_workspace():
         assert str(exc) == "MULTI_KNOWLEDGE_BASE_ENGINE_QUERY_UNSUPPORTED"
     else:
         raise AssertionError("Expected a workspace-scope validation error")
+
+
+def test_namespace_removed_from_every_chunk_before_passage_selection():
+    evidence = _query_engine({"status": "success", "data": {
+        "chunks": [{"reference_id": "1", "content": "[softnix-kb:kb-1]\nFirst"},
+                   {"reference_id": "1", "content": "[softnix-kb:kb-1]\nSecond"}],
+        "references": [{"reference_id": "1", "file_path": "softnix-kb=kb-1__doc=doc-1__Own"}],
+    }}).query("question", ["kb-1"], 5)
+    assert evidence.sources[0]["excerpt"] == "First\n\nSecond"

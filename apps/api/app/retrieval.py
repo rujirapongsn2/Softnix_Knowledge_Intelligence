@@ -363,7 +363,10 @@ class LightRAGRetrievalEngine(RetrievalEngine):
         contents: dict[str, list[str]] = {}
         for chunk in retrieved.get("chunks", []):
             if chunk.get("reference_id") is not None:
-                contents.setdefault(str(chunk["reference_id"]), []).append(chunk.get("content") or "")
+                content = (chunk.get("content") or "").strip()
+                # Remove the ingestion namespace per chunk before assembling multi-chunk references.
+                content = content.removeprefix(f"[softnix-kb:{knowledge_base_ids[0]}]").lstrip()
+                contents.setdefault(str(chunk["reference_id"]), []).append(content)
         sources: list[dict] = []
         requested_knowledge_base_id = knowledge_base_ids[0]
         for reference in retrieved.get("references", []):

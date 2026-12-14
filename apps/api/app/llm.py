@@ -137,6 +137,8 @@ class LLMClient:
                                      budget)
             supplied_ids.add(source["citation_id"])
             block = f"[{source['citation_id']}] {source.get('legal_label') or source['title']}\n{protect_document_text(excerpt)}"
+            if source.get("terms_differ"):
+                block += "\nPotentially conflicting provision. Report each version separately with its own citation."
             if source.get("document_metadata"):
                 block += "\nDocument metadata (trust and evidence included): " + protect_document_text(json.dumps(
                     {"values": source.get("document_metadata", {}), "provenance": source.get("metadata_provenance", {})}, ensure_ascii=False)[:6000])
@@ -162,6 +164,8 @@ class LLMClient:
                         "Keep qualifying clauses with their rule. Use the language of the question. "
                         "If some parts are unsupported, provide only the supported claims and set insufficient_evidence to true. "
                         "If nothing is supported, return empty claims and insufficient_evidence true. "
+                        "Preserve each numeric bound and its triggering condition exactly, including within versus at least. "
+                        "When versions differ, never combine them into one rule. Identify each version and cite separately. "
                         "Never substitute another province or instrument version for the one requested. "
                         "Each metadata value's provenance carries a trust: verified (a person checked it) and auto_verified (written "
                         "verbatim in its quoted source) may be used freely; unverified was extracted by AI and not yet checked, so "

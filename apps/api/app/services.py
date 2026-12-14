@@ -43,7 +43,7 @@ from .provider_holds import provider_of, wait_for_provider
 from .remote_index import IN_FLIGHT_STATUSES, HealOutcome, purge_remote_record, resolve_remote_duplicate
 from .security import sign_document_link
 from .retrieval import LightRAGRetrievalEngine, RetrievalEngineError, RetrievalEvidence, classify_track_failure, describe_engine_failure
-from .passages import named_document_ids, passage_query, rank_passages, select_passage
+from .passages import conflicting_terms, distinct_passages, explicit_title_ids, named_document_ids, passage_query, rank_passages, select_passage
 from .grounded_answer import INSUFFICIENT_ANSWER
 from .retry_policy import PROCESSING_RETRY_POLICIES, PURGE_RETRYABLE_CODES, PURGE_RETRY, purge_busy_delay, PURGE_MAX_BUSY_DEFERRALS, schedule_retry
 
@@ -3002,6 +3002,15 @@ def _append_retrieval_trace(trace: list[dict] | None, *, channel: str, system: s
     metrics.observe_retrieval(channel, status, item["duration_ms"])
 
 
+def _explicit_document_scope(db: Session, query: str, kb_ids: list[str]) -> list[str] | None:
+    if not kb_ids or not re.search(r'เอกสาร|ไฟล์|ฉบับ|["“(]|\b(?:document|file|version)\b', query, re.I):
+        return None
+    identities = db.query(Document.id, Document.title, Document.original_filename).filter(
+        Document.live(), Document.status == "completed", Document.knowledge_base_id.in_(kb_ids))
+    matches = explicit_title_ids(query, identities.yield_per(500))
+    return list(matches) if len(matches) == 1 else None
+
+
 def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
                     trace: list[dict] | None = None, plan: RetrievalPlan | None = None,
                     warnings: list[dict] | None = None, generate_answer: bool = True) -> RetrievalEvidence:
@@ -3035,7 +3044,7 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
                                 detail="No documents satisfy explicit metadata filters; retrieval skipped")
         return RetrievalEvidence([], [], [], [])
     provinces = re.findall(r"จังหวัด([ก-๙]+)", query)
-    if len(set(provinces)) == 1 and re.search(r"พ\.?\s*ศ\.?\s*[0-9๐-๙]{4}", query):
+    if plan.named_document_ids is None and len(set(provinces)) == 1 and re.search(r"พ\.?\s*ศ\.?\s*[0-9๐-๙]{4}", query):
         started_at = time.monotonic()
         identities = db.query(Document.id, Document.title, Document.original_filename,
                               func.substr(Document.extracted_text, 1, 1800)).filter(
@@ -3089,6 +3098,10 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
                 _append_retrieval_trace(trace, channel=channel.value, system="executor", status="unavailable",
                                         started_at=time.monotonic(), detail=str(exc))
     channels = [channel_results[channel] for channel in (RetrievalChannel.EXACT, RetrievalChannel.VECTOR, RetrievalChannel.FULLTEXT, RetrievalChannel.GRAPH, RetrievalChannel.LIGHTRAG) if channel in channel_results]
+
+    if plan.named_document_ids:
+        for channel in channels:
+            channel.sources = [source for source in channel.sources if source["document_id"] in plan.named_document_ids]
 
     if plan.legal_context and plan.legal_context.excluded_document_ids and not plan.include_historical:
         excluded = set(plan.legal_context.excluded_document_ids)
@@ -3146,6 +3159,7 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
     fused = _expand_requested_legal_sections(db, fused, plan, trace)
     fused.sources = [{**source, "excerpt": select_passage(passage_query(query, source.get("title") or ""), source.get("excerpt") or "")}
                      for source in fused.sources]
+    fused.sources = distinct_passages(fused.sources)
     evidence = rerank_evidence(query, fused, limit, trace, plan.rerank_enabled)
     if len(evidence.sources) > limit:
         evidence = RetrievalEvidence([{**source, "citation_id": f"S{index}"} for index, source in enumerate(evidence.sources[:limit], 1)],
@@ -3169,6 +3183,18 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
                                     detail="version/provision conflicts detected")
         _decorate_sources_with_legal_metadata(evidence.sources, instruments_by_document)
 
+    conflicts = conflicting_terms(evidence.sources)
+    if conflicts:
+        if warnings is not None:
+            warnings.append({"code": "PROVISION_TERMS_DIFFER",
+                             "detail": "Amounts, time limits or conditions may differ across the retrieved versions.",
+                             "document_ids": sorted(conflicts)})
+        for source in evidence.sources:
+            if source["document_id"] in conflicts:
+                source["terms_differ"] = True
+        _append_retrieval_trace(trace, channel="conflict_check", system="Provision comparison", status="used",
+                                started_at=time.monotonic(), result_count=len(conflicts),
+                                detail="potentially different amounts, conditions or deadlines")
     if evidence.sources:
         decorate_sources(db, evidence.sources, kb_ids, [p["field_key"] for p in plan.metadata_predicates] + list(plan.metadata_filters))
         started_at = time.monotonic()
@@ -3865,6 +3891,7 @@ def validate_legal_evidence(db: Session, evidence: RetrievalEvidence, plan: Retr
         if instrument and instrument.status == "unknown":
             warnings.append({
                 "code": "UNVERIFIED_VALIDITY",
+                "document_id": source["document_id"],
                 "detail": f"{instrument.official_title or source.get('title')} has no confirmed effective date",
             })
     return warnings
@@ -4216,11 +4243,18 @@ def compose_cited_answer(evidence: RetrievalEvidence, warnings: list[dict] | Non
 
 def build_query_result(db: Session, query: str, kb_ids: list[str], max_sources: int, token_id: str | None = None, query_filters=None,
                        generate_answer: bool = True) -> dict:
-    current_shortcut_allowed = allows_default_current_direct_path(query, query_filters)
-    registry_shortcut_allowed = allows_direct_registry_path(query_filters)
     if is_document_inventory_query(query):
         return build_document_inventory_result(db, query, kb_ids, token_id=token_id, query_filters=query_filters,
                                                include_documents=True, max_documents=500)
+    scope_started = time.monotonic()
+    requested_ids = _explicit_document_scope(db, query, kb_ids)
+    retrieval_trace: list[dict] = []
+    if requested_ids:
+        _append_retrieval_trace(retrieval_trace, channel="document_scope", system="PostgreSQL document identity",
+                                status="used", started_at=scope_started, result_count=len(requested_ids),
+                                detail="explicit title or version")
+    current_shortcut_allowed = not requested_ids and allows_default_current_direct_path(query, query_filters)
+    registry_shortcut_allowed = not requested_ids and allows_direct_registry_path(query_filters)
     if current_shortcut_allowed and is_legal_metadata_lookup(query):
         return build_legal_metadata_result(db, query, kb_ids, token_id=token_id)
     if registry_shortcut_allowed and ("คำพิพากษา" in (query or "").casefold() or "ฎีกา" in (query or "").casefold()) and not has_court_decision_evidence(db, kb_ids):
@@ -4239,9 +4273,10 @@ def build_query_result(db: Session, query: str, kb_ids: list[str], max_sources: 
             return build_default_current_provision_result(db, query, kb_ids, token_id=token_id)
     if current_shortcut_allowed and is_default_current_legal_lookup(query):
         return build_default_current_legal_result(db, query, kb_ids, token_id=token_id)
-    retrieval_trace: list[dict] = []
     legal_warnings: list[dict] = []
     decision = build_retrieval_plan(db, query, kb_ids, max_sources, query_filters, retrieval_trace)
+    if requested_ids:
+        decision.plan = decision.plan.model_copy(update={"named_document_ids": requested_ids})
     evidence = query_documents(db, query, kb_ids, decision.plan.max_sources, retrieval_trace, decision.plan, legal_warnings,
                                generate_answer=generate_answer)
     intent = decision.plan.intent
@@ -4249,6 +4284,10 @@ def build_query_result(db: Session, query: str, kb_ids: list[str], max_sources: 
     # details can prefer SKI download_url and never emit OCS source_uri.
     enrich_sources_with_file_links(db, evidence.sources, base_url=public_document_base_url())
     blocked_citation_ids = exclude_not_queryable_sources(evidence.sources, legal_warnings)
+    # Validity is a property of the cited document. Keep cross-version and exclusion warnings.
+    cited_documents = {source["document_id"] for source in evidence.sources}
+    legal_warnings = [warning for warning in legal_warnings
+                      if warning["code"] != "UNVERIFIED_VALIDITY" or warning["document_id"] in cited_documents]
     if evidence.answer and blocked_citation_ids.intersection(_CITATION_RE.findall(evidence.answer)):
         # Never preserve generated prose whose supporting evidence failed a
         # hard quality gate. The composer will return the remaining evidence

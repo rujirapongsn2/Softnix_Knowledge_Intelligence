@@ -1,6 +1,7 @@
 """Knowledge Base copies. Unpublished targets use the existing deleted_at visibility barrier."""
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -10,10 +11,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from . import services
 from .audit import record_audit
@@ -60,31 +61,88 @@ class Options(BaseModel):
 
 class Preview(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["structure_only", "full_copy"] = "structure_only"
+    mode: Literal["structure_only", "full_copy", "append"] = "structure_only"
+    target_id: str | None = Field(default=None, min_length=1, max_length=36)
     options: Options = Field(default_factory=Options)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if (self.mode == "append") != (self.target_id is not None):
+            raise ValueError("Only append requires a target_id")
+        return self
 
 
 class RequestCopy(Preview):
     model_config = ConfigDict(str_strip_whitespace=True)
-    name: str = Field(min_length=1, max_length=255)
+    preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def validate_name(self):
+        if (self.mode == "append") == (self.name is not None):
+            raise ValueError("Provide a name only for a new Knowledge Base")
+        return self
 
 
-def _documents(db, source, payload):
+def _destination(db, user, source, target, *, lock=False):
+    if source == target:
+        raise HTTPException(409, "SAME_KNOWLEDGE_BASE")
+    kb = db.get(KnowledgeBase, target, populate_existing=True, with_for_update=lock)
+    assert_kb_edit(db, user, target)
+    if kb.status not in ("active", "draft"):
+        raise HTTPException(409, "TARGET_UNAVAILABLE")
+    return kb
+
+
+def _target_id(copy):
+    # target_id on the job's copy row always identifies its private staging KB.
+    return copy.options["destination_id"] if copy.mode == "append" else copy.target_id
+
+
+def _selection(db, source, payload, actor):
+    """One statement supplies both the displayed totals and the confirmed item set."""
     states = ["completed"]
     if payload.options.include_failed_documents:
         states.append("failed")
-    return db.query(Document).filter(
+    other = aliased(Document)
+    query = db.query(
+        Document.id,
+        Document.checksum_sha256,
+        Document.status,
+        Document.file_size,
+        Document.reference_file_size,
+        Document.metadata_template_id,
+        Document.reference_file_checksum_sha256,
+        Document.metadata_revision,
+        Document.embedding_signature,
+    ).filter(
         Document.knowledge_base_id == source,
         Document.live(),
-        Document.status.in_(states if payload.mode == "full_copy" else []),
+        Document.status.in_(states if payload.mode != "structure_only" else []),
     )
+    if payload.target_id:
+        query = query.outerjoin(
+            other,
+            (other.knowledge_base_id == payload.target_id)
+            & other.live()
+            & (other.checksum_sha256 == Document.checksum_sha256),
+        ).add_columns(other.id.label("existing"))
+    rows = query.order_by(Document.id).all()
+    if not payload.target_id:
+        return rows, [], None
+    snapshot = [actor, source, payload.target_id, payload.options.model_dump(), [tuple(row) for row in rows]]
+    token = hmac.new(
+        get_settings().app_secret_key.encode(), json.dumps(snapshot, sort_keys=True).encode(), "sha256"
+    ).hexdigest()
+    return [r for r in rows if not r.existing], [r for r in rows if r.existing], token
 
 
-def _templates(db, source, payload):
+def _templates(db, source, payload, selected):
     options = payload.options
     q = db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=source)
-    # Retain referenced custom schemas as archived types, even when omitted from the active catalog.
-    referenced = _documents(db, source, payload).with_entities(Document.metadata_template_id)
+    referenced = {r.metadata_template_id for r in selected if r.metadata_template_id}
+    if payload.target_id:
+        return q.filter(DocumentMetadataTemplate.id.in_(referenced)).all()
     wanted = DocumentMetadataTemplate.is_active.is_(True) if not options.include_inactive_templates else True
     return q.filter(
         or_(DocumentMetadataTemplate.id.in_(referenced), wanted if options.copy_document_templates else False)
@@ -94,19 +152,16 @@ def _templates(db, source, payload):
 @router.post("/knowledge-bases/{kb_id}/duplicate-preview")
 def preview(kb_id: str, payload: Preview, db: Session = Depends(get_db), user: User = Depends(current_admin)):
     assert_kb_edit(db, user, kb_id)
-    count, size, refs, indexed = (
-        _documents(db, kb_id, payload)
-        .with_entities(
-            func.count(),
-            func.sum(Document.file_size),
-            func.sum(Document.reference_file_size),
-            func.count().filter(Document.status == "completed"),
-        )
-        .one()
-    )
+    if payload.target_id:
+        _destination(db, user, kb_id, payload.target_id)
+    selected, duplicates, token = _selection(db, kb_id, payload, user.id)
+    count = len(selected)
+    size = sum(r.file_size for r in selected)
+    refs = sum(r.reference_file_size or 0 for r in selected)
+    doc_ids = [r.id for r in selected if r.status == "completed"]
+    indexed = len(doc_ids)
     reusable = 0
     enabled = services.EmbeddingClient().enabled
-    doc_ids = _documents(db, kb_id, payload).filter(Document.status == "completed").with_entities(Document.id)
     vector = DocumentChunk.embedding.is_not(None)
     if db.get_bind().dialect.name == "sqlite":
         vector = vector & (func.json_type(DocumentChunk.embedding) == "array")
@@ -129,12 +184,14 @@ def preview(kb_id: str, payload: Preview, db: Session = Depends(get_db), user: U
     total = db.query(Document.id).filter(Document.knowledge_base_id == kb_id, Document.live()).count()
     return dict(
         documents=count,
+        duplicates=len(duplicates),
+        preview_token=token,
         reusable=reusable,
         rebuild=(indexed if enabled else with_vectors) - reusable,
         embedding_enabled=enabled,
         ocr=0,
         skipped=total - count,
-        templates=len(_templates(db, kb_id, payload)),
+        templates=len(_templates(db, kb_id, payload, selected)),
         bytes=(size or 0) + ((refs or 0) if payload.options.copy_reference_files else 0),
         reindex=indexed if LightRAGRetrievalEngine().enabled else 0,
     )
@@ -165,7 +222,7 @@ def _audit(db, copy, event, actor=None):
         "knowledge_base.duplicate." + event,
         actor or copy.actor_id,
         "knowledge_base",
-        copy.target_id,
+        _target_id(copy),
         dict(source_id=copy.source_id, job_id=copy.id, mode=copy.mode),
     )
 
@@ -187,17 +244,26 @@ def duplicate(
     user: User = Depends(current_admin),
 ):
     assert_kb_edit(db, user, kb_id)
-    digest = hashlib.sha256((kb_id + "|" + payload.model_dump_json()).encode()).hexdigest()
+    digest = hashlib.sha256((kb_id + "|" + payload.model_dump_json(exclude_none=True)).encode()).hexdigest()
     prior = _existing(db, user, idempotency_key, digest)
     if prior:
         return prior
     src, opts = db.get(KnowledgeBase, kb_id), payload.options
     if src.status == "disabled":
         raise HTTPException(409, "Disabled Knowledge Base")
-    staged = payload.mode == "full_copy"
+    staged = payload.mode != "structure_only"
+    destination = None
+    if payload.target_id:
+        destination = _destination(db, user, kb_id, payload.target_id)
+    selected, duplicates, token = _selection(db, kb_id, payload, user.id)
+    if destination:
+        if not hmac.compare_digest(token, payload.preview_token or ""):
+            raise HTTPException(409, "PREVIEW_CHANGED")
+        if not selected:
+            raise HTTPException(409, "NO_NEW_DOCUMENTS")
     target = KnowledgeBase(
         id=uuid4(),
-        name=payload.name,
+        name=destination.name if destination else payload.name,
         code=f"{src.code[:90]}-copy-{uuid4()[:12]}",
         description=src.description,
         icon=src.icon if opts.copy_cover else "auto",
@@ -212,9 +278,10 @@ def duplicate(
     )
     db.add(target)
     db.flush()
-    db.add(KbOwner(kb_id=target.id, user_id=user.id))
+    if not destination:
+        db.add(KbOwner(kb_id=target.id, user_id=user.id))
     ids = {}
-    for template in _templates(db, kb_id, payload):
+    for template in _templates(db, kb_id, payload, selected):
         ids[template.id] = uuid4()
         db.add(
             DocumentMetadataTemplate(
@@ -231,7 +298,7 @@ def duplicate(
             )
         )
     job = ProcessingJob(
-        knowledge_base_id=target.id,
+        knowledge_base_id=payload.target_id or target.id,
         job_type=JobType.DUPLICATE_KB,
         status="queued" if staged else "completed",
         current_stage="queued" if staged else "completed",
@@ -247,7 +314,7 @@ def duplicate(
         target_id=target.id,
         mode=payload.mode,
         actor_id=user.id,
-        options=opts.model_dump(),
+        options=opts.model_dump() | ({"destination_id": destination.id} if destination else {}),
         template_ids=ids,
     )
     db.add(copy)
@@ -261,15 +328,21 @@ def duplicate(
         raise
     if staged:
         db.add_all(
-            CopyItem(job_id=job.id, source_id=d.id)
-            for d in _documents(db, kb_id, payload).with_entities(Document.id)
+            CopyItem(
+                job_id=job.id,
+                source_id=d.id,
+                status="skipped_duplicate",
+                source_fingerprint=d.checksum_sha256,
+            )
+            for d in duplicates
         )
+        db.add_all(CopyItem(job_id=job.id, source_id=d.id) for d in selected)
     _audit(db, copy, "start")
     if not staged:
         _audit(db, copy, "completed")
     cover = None
     try:
-        if opts.copy_cover and src.cover_image_path:
+        if not destination and opts.copy_cover and src.cover_image_path:
             root = get_settings().file_root
             path = root / src.cover_image_path
             target.cover_image_path = f"knowledge-base-covers/{target.id}/{uuid4()}{path.suffix}"
@@ -297,9 +370,11 @@ def _view(db, user, copy, job, offset=0, limit=20):
     # Job ownership permits cancellation even after source access is revoked.
     try:
         assert_kb_edit(db, user, copy.source_id)
+        if copy.mode == "append":
+            _destination(db, user, copy.source_id, _target_id(copy))
         source_access = True
     except HTTPException as exc:
-        if exc.status_code not in (403, 404):
+        if exc.status_code not in (403, 404, 409):
             raise
         source_access = False
     errors = (
@@ -321,13 +396,15 @@ def _view(db, user, copy, job, offset=0, limit=20):
     )
     return dict(
         id=job.id,
-        name=db.get(KnowledgeBase, copy.target_id).name,
-        target_id=copy.target_id,
+        name=db.get(KnowledgeBase, _target_id(copy)).name if source_access else "—",
+        target_id=_target_id(copy),
         source_id=copy.source_id,
         mode=copy.mode,
         status=job.status,
         stage=job.current_stage,
         progress_percent=job.progress_percent,
+        source_name=db.get(KnowledgeBase, copy.source_id).name if source_access else "—",
+        skipped=counts.get("skipped_duplicate", 0),
         total=sum(counts.values()),
         completed=counts.get("done", 0),
         failed=counts.get("failed", 0),
@@ -401,6 +478,8 @@ def control(
         copy.cancelled = True
     elif not copy.cancelled:
         assert_kb_edit(db, user, copy.source_id)
+        if copy.mode == "append":
+            _destination(db, user, copy.source_id, _target_id(copy))
         db.query(CopyItem).filter_by(job_id=job_id, status="failed").update(
             dict(status="pending", error=None)
         )
@@ -439,8 +518,14 @@ def _fingerprint(source, include_reference):
     ).hexdigest()
 
 
+def _copy_folder(copy):
+    if copy.mode == "append":
+        return get_settings().file_root / _target_id(copy) / "copies" / copy.id
+    return get_settings().file_root / copy.target_id
+
+
 def _prepare(db, copy, item, source):
-    root = get_settings().file_root / copy.target_id
+    root = _copy_folder(copy)
     path = root / (item.target_id + Path(source.storage_path).suffix)
     _file(Path(source.storage_path), path, source.checksum_sha256)
     template = source.metadata_template_id
@@ -547,6 +632,25 @@ def _prepare(db, copy, item, source):
     return doc
 
 
+def _skip_duplicate(db, copy, item, source, engine):
+    # Only retire the private ID allocated to this job, never the matching live document.
+    if item.remote_started:
+        _purge(engine, _target_id(copy), {item.target_id})
+        item.remote_started = False
+    staged = db.query(Document).filter_by(id=item.target_id, knowledge_base_id=copy.target_id).first()
+    if staged:
+        for model in (DocumentMetadataValue, DocumentChunk):
+            db.query(model).filter_by(document_id=staged.id).delete(synchronize_session=False)
+        db.delete(staged)
+    folder = _copy_folder(copy)
+    if folder.resolve().is_relative_to(get_settings().file_root.resolve()):
+        for path in folder.glob(item.target_id + "*"):
+            if path.is_file():
+                path.unlink()
+    item.status, item.error = "skipped_duplicate", None
+    item.source_fingerprint = source.checksum_sha256
+
+
 def _process(db, job, copy, item, engine):
     source = (
         db.query(Document)
@@ -559,12 +663,21 @@ def _process(db, job, copy, item, engine):
         and not (source.status == "failed" and copy.options["include_failed_documents"])
     ):
         raise ValueError("SOURCE_CHANGED")
+    if (
+        copy.mode == "append"
+        and db.query(Document.id)
+        .filter_by(
+            knowledge_base_id=_target_id(copy), checksum_sha256=source.checksum_sha256, deleted_at=None
+        )
+        .first()
+    ):
+        return _skip_duplicate(db, copy, item, source, engine)
     doc = db.get(Document, item.target_id)
     fingerprint = _fingerprint(source, copy.options["copy_reference_files"])
     if doc and item.source_fingerprint != fingerprint:
         # Retry a changed document only after retiring its previous remote track.
         if item.remote_started:
-            _purge(engine, copy.target_id, {doc.id})
+            _purge(engine, _target_id(copy), {doc.id})
         for model in (DocumentMetadataValue, DocumentChunk):
             db.query(model).filter_by(document_id=doc.id).delete(synchronize_session=False)
         db.delete(doc)
@@ -580,7 +693,17 @@ def _process(db, job, copy, item, engine):
             item.remote_started = True
             job.current_stage = "indexing"
             db.commit()  # Stable target ID and files survive a restart during remote indexing.
-            services.index_in_engine(db, engine, doc, doc.extracted_text, job)
+            # Index under the final namespace without publishing the staged row on engine commits.
+            indexed = doc
+            if copy.mode == "append":
+                indexed = Document(
+                    id=doc.id,
+                    knowledge_base_id=_target_id(copy),
+                    title=doc.title,
+                    original_filename=doc.original_filename,
+                )
+            services.index_in_engine(db, engine, indexed, doc.extracted_text, job)
+            doc.external_engine_id = indexed.external_engine_id
         elif item.remote_started:
             raise ValueError("RETRIEVAL_ENGINE_UNAVAILABLE")
         doc.status, doc.indexed_at = "completed", datetime.utcnow()
@@ -616,7 +739,7 @@ def _cleanup(db, copy, job, engine):
     remote = db.query(CopyItem).filter_by(job_id=job.id, remote_started=True)
     batch = remote.order_by(CopyItem.target_id).limit(BATCH_SIZE).all()
     if batch:
-        _purge(engine, target.id, {item.target_id for item in batch})
+        _purge(engine, _target_id(copy), {item.target_id for item in batch})
         for item in batch:
             item.remote_started = False
         job.deferral_count = 0
@@ -624,7 +747,10 @@ def _cleanup(db, copy, job, engine):
     if remote.first():
         return _yield_batch(db, job, "cleaning")
     root = get_settings().file_root
-    for folder in (root / target.id, root / "knowledge-base-covers" / target.id):
+    folders = [_copy_folder(copy)]
+    if copy.mode != "append":
+        folders.append(root / "knowledge-base-covers" / target.id)
+    for folder in folders:
         if folder.exists() and folder.resolve().is_relative_to(root.resolve()):
             shutil.rmtree(folder)
     for model in (DocumentMetadataValue, DocumentChunk, Document, DocumentMetadataTemplate):
@@ -643,6 +769,11 @@ def _check_source(db, copy):
     if not actor or not actor.is_active or not source or source.status == "disabled":
         raise ValueError("SOURCE_UNAVAILABLE")
     assert_kb_edit(db, actor, copy.source_id)
+    if copy.mode == "append":
+        try:
+            _destination(db, actor, copy.source_id, _target_id(copy))
+        except HTTPException as exc:
+            raise ValueError("TARGET_UNAVAILABLE") from exc
 
 
 def _code(exc):
@@ -651,6 +782,77 @@ def _code(exc):
     if isinstance(exc, HTTPException):
         return "SOURCE_UNAVAILABLE"
     return str(exc) if re.fullmatch("[A-Z_]{3,90}", str(exc)) else "COPY_FAILED"
+
+
+def _publish_append(db, copy, documents):
+    """Publish only the staged rows. A concurrent upload must never be replaced."""
+    dest = _target_id(copy)
+    _destination(db, db.get(User, copy.actor_id), copy.source_id, dest, lock=True)
+    staged = db.query(Document).filter_by(knowledge_base_id=copy.target_id)
+    # Another upload may have finished after remote indexing. Reconcile outside
+    # the publication transaction so no external calls hold the graph locks.
+    other = aliased(Document)
+    conflicts = (
+        staged.join(
+            other,
+            (other.knowledge_base_id == dest)
+            & other.live()
+            & (Document.checksum_sha256 == other.checksum_sha256),
+        )
+        .with_entities(Document.id)
+        .all()
+    )
+    if conflicts:
+        db.query(CopyItem).filter(
+            CopyItem.job_id == copy.id, CopyItem.target_id.in_([d.id for d in conflicts])
+        ).update({"status": "pending"}, synchronize_session=False)
+        return False
+    mapping = dict(copy.template_ids)
+    templates = (
+        db.query(DocumentMetadataTemplate)
+        .filter_by(knowledge_base_id=dest)
+        .order_by(DocumentMetadataTemplate.is_active.desc(), DocumentMetadataTemplate.id)
+        .all()
+    )
+
+    def schema(t):
+        return json.dumps(
+            [t.name, t.base_document_type, t.fields, t.custom_fields, t.version], sort_keys=True
+        )
+
+    catalog = {}
+    for existing in templates:
+        catalog.setdefault(schema(existing), existing)
+    codes = {t.code for t in templates}
+    used = {r.metadata_template_id for r in staged.with_entities(Document.metadata_template_id).distinct()}
+    for template in db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=copy.target_id).all():
+        if template.id not in used:
+            db.delete(template)
+            continue
+        existing = catalog.get(schema(template))
+        if existing:
+            staged.filter_by(metadata_template_id=template.id).update(
+                {"metadata_template_id": existing.id}, synchronize_session=False
+            )
+            mapping = {k: existing.id if v == template.id else v for k, v in mapping.items()}
+            db.delete(template)
+        else:
+            catalog[schema(template)] = template
+            if template.code in codes:
+                template.code = f"{template.code[:80]}-copy-{template.id}"
+            codes.add(template.code)
+            template.knowledge_base_id = dest
+            template.is_active = False
+    copy.template_ids = mapping
+    db.flush()
+    if staged.update({"knowledge_base_id": dest}, synchronize_session=False) != len(documents):
+        raise ValueError("STAGING_INCOMPLETE")
+    for model in (DocumentChunk, DocumentMetadataValue):
+        db.query(model).filter_by(knowledge_base_id=copy.target_id).update(
+            {"knowledge_base_id": dest}, synchronize_session=False
+        )
+    db.get(KnowledgeBase, copy.target_id).status = "deleted"
+    return True
 
 
 def run_copy(db, job):
@@ -665,8 +867,7 @@ def run_copy(db, job):
             return _cleanup(db, copy, job, engine)
         rows = db.query(CopyItem).filter_by(job_id=job.id)
         items = rows.with_entities(CopyItem.source_id, CopyItem.target_id, CopyItem.status).all()
-        documents = {i.source_id: i.target_id for i in items}
-        done = sum(i.status == "done" for i in items)
+        done = sum(i.status in ("done", "skipped_duplicate") for i in items)
         pending = rows.filter_by(status="pending")
         for item in pending.order_by(CopyItem.source_id).limit(BATCH_SIZE).all():
             if db.query(KnowledgeCopy.cancelled).filter_by(id=job.id).scalar():
@@ -708,9 +909,15 @@ def run_copy(db, job):
         if done != len(items):
             raise ValueError("COPY_ITEMS_FAILED")
         _check_source(db, copy)
-        lock_knowledge_base_graph(db, copy.source_id)
+        for kb_id in sorted({copy.source_id, _target_id(copy)}):
+            lock_knowledge_base_graph(db, kb_id)
         # Lock the documents through graph publication, streaming the text in small batches.
-        versions = dict(rows.with_entities(CopyItem.source_id, CopyItem.source_fingerprint).all())
+        documents = dict(
+            rows.filter_by(status="done").with_entities(CopyItem.source_id, CopyItem.target_id).all()
+        )
+        versions = dict(
+            rows.filter_by(status="done").with_entities(CopyItem.source_id, CopyItem.source_fingerprint).all()
+        )
         for source in (
             db.query(Document)
             .filter(Document.id.in_(documents), Document.live(), Document.knowledge_base_id == copy.source_id)
@@ -732,12 +939,16 @@ def run_copy(db, job):
             _audit(db, copy, "failed")
             db.commit()
             return
-        copy_graph(db, copy, documents)
+        if copy.mode == "append" and not _publish_append(db, copy, documents):
+            return _yield_batch(db, job, "copying")
+        if documents or copy.mode != "append":
+            copy_graph(db, copy, documents, destination=_target_id(copy))
         if not copy.options["preserve_manual_metadata"]:
             db.flush()
-            for doc in db.query(Document).filter_by(knowledge_base_id=copy.target_id).yield_per(100):
+            for doc in db.query(Document).filter(Document.id.in_(documents.values())).yield_per(100):
                 services.sync_document_metadata_graph(db, doc)
-        db.get(KnowledgeBase, copy.target_id).deleted_at = None
+        if copy.mode != "append":
+            db.get(KnowledgeBase, copy.target_id).deleted_at = None
         job.status = job.current_stage = "completed"
         job.progress_percent = 100
         _audit(db, copy, "completed")

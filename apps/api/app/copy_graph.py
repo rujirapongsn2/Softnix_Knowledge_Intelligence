@@ -6,6 +6,7 @@ from sqlalchemy.orm import aliased
 
 from .models import (
     CopyItem,
+    Document,
     DocumentChunk,
     Entity,
     EntitySource,
@@ -63,8 +64,67 @@ def _identity(key, documents):
     return ":".join(parts)
 
 
-def copy_graph(db, copy, documents):
-    ids = {**documents, **copy.template_ids, copy.source_id: copy.target_id}
+def _existing_links(db, copy, destination):
+    """Match confirmed duplicate endpoints without importing their evidence again."""
+    target = aliased(Document)
+    pairs = dict(
+        db.query(Document.id, target.id)
+        .select_from(Document)
+        .join(CopyItem, CopyItem.source_id == Document.id)
+        .join(target, target.checksum_sha256 == Document.checksum_sha256)
+        .filter(
+            CopyItem.job_id == copy.id,
+            CopyItem.status == "skipped_duplicate",
+            CopyItem.source_fingerprint == Document.checksum_sha256,
+            Document.knowledge_base_id == copy.source_id,
+            Document.live(),
+            target.knowledge_base_id == destination,
+            target.live(),
+            target.status == "completed",
+        )
+        .all()
+    )
+    ids = dict(pairs)
+    if not pairs:
+        return ids
+    instruments = {
+        r.document_id: r.id
+        for r in db.query(LegalInstrument.id, LegalInstrument.document_id).filter(
+            LegalInstrument.knowledge_base_id == destination, LegalInstrument.document_id.in_(pairs.values())
+        )
+    }
+    for inst in db.query(LegalInstrument.id, LegalInstrument.document_id).filter(
+        LegalInstrument.knowledge_base_id == copy.source_id, LegalInstrument.document_id.in_(pairs)
+    ):
+        if pairs[inst.document_id] in instruments:
+            ids[inst.id] = instruments[pairs[inst.document_id]]
+
+    def endpoints(kb, doc_ids):
+        return (
+            db.query(Entity.id, Entity.identity_key, Entity.entity_type, EntitySource.document_id)
+            .join(EntitySource, EntitySource.entity_id == Entity.id)
+            .filter(
+                Entity.knowledge_base_id == kb,
+                Entity.deleted_at.is_(None),
+                EntitySource.document_id.in_(doc_ids),
+            )
+        )
+
+    linked = {
+        (r.document_id, r.identity_key, r.entity_type): r.id for r in endpoints(destination, pairs.values())
+    }
+    for row in endpoints(copy.source_id, pairs):
+        key = (pairs[row.document_id], _identity(row.identity_key, pairs), row.entity_type)
+        if key in linked:
+            ids[row.id] = linked[key]
+    return ids
+
+
+def copy_graph(db, copy, documents, *, destination):
+    append = copy.mode == "append"
+    projected = {Entity: set(), Relationship: set()}
+    existing = _existing_links(db, copy, destination) if append else {}
+    ids = {**existing, **documents, **copy.template_ids, copy.source_id: destination}
 
     # Legal provision evidence stores exact chunk IDs. Match by document and index.
     other = aliased(DocumentChunk)
@@ -78,7 +138,7 @@ def copy_graph(db, copy, documents):
             & (other.chunk_index == DocumentChunk.chunk_index)
             & (other.content_sha256 == DocumentChunk.content_sha256),
         )
-        .filter(CopyItem.job_id == copy.id)
+        .filter(CopyItem.job_id == copy.id, CopyItem.status == "done")
         .yield_per(500)
     )
 
@@ -86,13 +146,35 @@ def copy_graph(db, copy, documents):
         return db.query(model).filter_by(knowledge_base_id=copy.source_id)
 
     def clone(row, **changes):
+        model = type(row)
+        if append:
+            if model is GraphNodeLayout:
+                return  # Keep the destination layout.
+            keys = {
+                LegalFamily: ("normalized_key",),
+                Entity: ("identity_key", "entity_type"),
+                Relationship: ("source_entity_id", "target_entity_id", "relationship_type"),
+            }.get(model)
+            if keys:
+                criteria = {key: changes.get(key, getattr(row, key)) for key in keys}
+                match = db.query(model).filter_by(knowledge_base_id=destination, **criteria).first()
+                if match:
+                    if getattr(match, "deleted_at", None):
+                        return
+                    ids[row.id] = match.id
+                    if model in projected:
+                        match.source_count += changes["source_count"]
+                        projected[model].add(match.id)
+                    return
         values = {
             c.name: getattr(row, c.name)
             for c in row.__table__.columns
             if c.name not in ("created_at", "updated_at", "id", "knowledge_base_id")
         }
         ids[row.id] = uuid4()
-        db.add(type(row)(id=ids[row.id], knowledge_base_id=copy.target_id, **(values | changes)))
+        if model in projected:
+            projected[model].add(ids[row.id])
+        db.add(type(row)(id=ids[row.id], knowledge_base_id=destination, **(values | changes)))
 
     # Only retain ID maps between passes. Flush writes and release ORM objects in bounded batches.
     def batches(query):
@@ -106,7 +188,7 @@ def copy_graph(db, copy, documents):
         return (
             db.query(model)
             .join(CopyItem, CopyItem.source_id == model.document_id)
-            .filter(CopyItem.job_id == copy.id)
+            .filter(CopyItem.job_id == copy.id, CopyItem.status == "done")
         )
 
     def counts(model, key):
@@ -118,7 +200,9 @@ def copy_graph(db, copy, documents):
     families = instruments.with_entities(LegalInstrument.family_id)
     for family in batches(rows(LegalFamily).filter(LegalFamily.id.in_(families))):
         clone(family)
+    new_instruments = set()
     for inst in batches(instruments):
+        new_instruments.add(inst.id)
         clone(
             inst,
             document_id=documents[inst.document_id],
@@ -127,7 +211,7 @@ def copy_graph(db, copy, documents):
     for node in batches(rows(Entity).filter_by(deleted_at=None)):
         if not copy.options["preserve_manual_metadata"] and node.origin == "metadata":
             continue
-        if node.id not in nodes and (node.origin != "manual" or node.source_count):
+        if node.id not in nodes and (append or node.origin != "manual" or node.source_count):
             continue
         clone(
             node,
@@ -141,7 +225,7 @@ def copy_graph(db, copy, documents):
             continue
         if edge.source_entity_id not in ids or edge.target_entity_id not in ids:
             continue
-        if edge.id not in edges and (edge.origin != "manual" or edge.source_count):
+        if edge.id not in edges and (append or edge.origin != "manual" or edge.source_count):
             continue
         clone(
             edge,
@@ -155,6 +239,12 @@ def copy_graph(db, copy, documents):
         if layout.entity_id in ids:
             clone(layout, entity_id=ids[layout.entity_id])
     for rel in batches(rows(LegalInstrumentRelation)):
+        if (
+            append
+            and rel.source_instrument_id not in new_instruments
+            and rel.target_instrument_id not in new_instruments
+        ):
+            continue
         if rel.source_instrument_id in ids and (
             not rel.target_instrument_id or rel.target_instrument_id in ids
         ):
@@ -169,7 +259,7 @@ def copy_graph(db, copy, documents):
         (RelationshipSource, "relationship", Relationship),
     ]:
         key = kind + "_id"
-        for (new_id,) in batches(db.query(parent.id).filter_by(knowledge_base_id=copy.target_id)):
+        for new_id in projected[parent]:
             db.add(GraphProjectionEvent(event_type=kind, **{key: new_id}))
         for source in batches(evidence(model)):
             new_id = ids.get(getattr(source, key))
@@ -177,3 +267,9 @@ def copy_graph(db, copy, documents):
                 db.add(
                     model(**{key: new_id}, document_id=documents[source.document_id], excerpt=source.excerpt)
                 )
+
+    if append and new_instruments:
+        from .legal_registry import resolve_instrument_statuses
+
+        db.flush()
+        resolve_instrument_statuses(db, destination)

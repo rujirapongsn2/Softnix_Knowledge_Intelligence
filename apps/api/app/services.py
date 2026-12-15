@@ -3301,10 +3301,12 @@ def _query_lightrag(db: Session, engine: LightRAGRetrievalEngine, query: str, kb
     started_at = time.monotonic()
     try:
         value = engine.query(query, kb_ids, limit)
-        if _relationship_filter_active(plan):
+        # LightRAG may already have indexed a staged append under its final KB label.
+        # Only the committed document row establishes membership and visibility.
+        if value.sources:
             source_ids = {source.get("document_id") for source in value.sources if source.get("document_id")}
             allowed = db.query(Document.id).filter(
-                Document.id.in_(source_ids), Document.status == "completed", Document.live(),
+                Document.id.in_(source_ids), Document.knowledge_base_id.in_(kb_ids), Document.status == "completed", Document.live(),
             ) if source_ids else db.query(Document.id).filter(False)
             allowed = _apply_published_filter(allowed, plan)
             allowed = _apply_metadata_filter(allowed, plan)

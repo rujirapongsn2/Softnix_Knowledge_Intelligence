@@ -1528,7 +1528,7 @@ function KnowledgeBases({actorId, onOpenCopy, refresh, canManageRetrieval = fals
       </article>)}
     </section>
     {kbs.length > 0 && !visibleKnowledgeBases.length && <EmptyState isCompact title={t("kb.hub.noMatch.title")} description={t("kb.hub.noMatch.description")}/>}
-    {copying && <CopyDrawer actorId={actorId} api={api} source={copying} onClose={closeCopy} onStart={job => { setLatestCopy(job); closeCopy(); }}/>}
+    {copying && <CopyDrawer targets={kbs.filter(kb => kb.id !== copying.id && ["active","draft"].includes(kb.status) && canEditKb(kb))} actorId={actorId} api={api} source={copying} onClose={closeCopy} onStart={job => { setLatestCopy(job); closeCopy(); }}/>}
     {renamingKb && <RenameKnowledgeBaseDialog knowledgeBase={renamingKb} onClose={() => setRenamingKb(null)} onSave={async (name, description) => { const ok = await renameKnowledgeBase(renamingKb, name, description); if (ok) setRenamingKb(null); }}/>}
   </>;
 }

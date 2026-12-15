@@ -536,3 +536,377 @@ def test_remote_cleanup_filters_and_batches(monkeypatch):
     duplication._purge(engine, "copy", {"a", "b"})
     assert requests == [("DELETE", "/documents/delete_document", ["remote-a", "remote-b"])]
     assert len(scans) == 2
+
+
+@pytest.fixture
+def append_target(sample):
+    tc, _, _ = sample
+    dest = tc.post("/api/v1/knowledge-bases", json={"name": "Existing"}).json()["id"]
+    with SessionLocal() as db:
+        kb = db.get(KnowledgeBase, dest)
+        kb.status = "active"
+        kb.retrieval_config = {"keep": True}
+        root = get_settings().file_root / dest
+        root.mkdir(parents=True)
+        path = root / "original"
+        path.write_bytes(b"a")
+        db.add(
+            Document(
+                knowledge_base_id=dest,
+                original_filename="renamed.md",
+                stored_filename="original",
+                storage_path=str(path),
+                file_size=1,
+                mime_type="text/markdown",
+                checksum_sha256=hashlib.sha256(b"a").hexdigest(),
+                status="completed",
+            )
+        )
+        db.add(DocumentMetadataTemplate(knowledge_base_id=dest, code="land", name="Existing", fields=[]))
+        db.commit()
+    payload = {"mode": "append", "target_id": dest}
+    preview = tc.post(sample[1] + "/duplicate-preview", json=payload).json()
+    return {**payload, "preview_token": preview["preview_token"]}
+
+
+def test_append_existing(sample, append_target):
+    tc, url, _ = sample
+    dest = append_target["target_id"]
+    preview = tc.post(url + "/duplicate-preview", json={"mode": "append", "target_id": dest}).json()
+    assert preview["duplicates"] == preview["documents"] == 1
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    assert result["target_id"] == dest and result["total"] == 2 and result["skipped"] == 1
+    work()
+    status = tc.get("/api/v1/duplication-jobs/" + result["id"]).json()
+    assert status["status"] == "completed", status
+    assert tc.post(url + "/duplicate", json=append_target).json()["id"] == result["id"]
+    tc.headers["Idempotency-Key"] = "repeat"
+    assert tc.post(url + "/duplicate", json=append_target).status_code == 409
+    with SessionLocal() as db:
+        kb = db.get(KnowledgeBase, dest)
+        assert kb.name == "Existing" and kb.status == "active" and kb.retrieval_config == {"keep": True}
+        assert not kb.cover_image_path and db.query(KnowledgeBase).filter_by(deleted_at=None).count() == 2
+        docs = db.query(Document).filter_by(knowledge_base_id=dest)
+        assert docs.count() == 2
+        doc = docs.filter_by(original_filename="b").one()
+        assert Path(doc.storage_path).read_bytes() == b"b"
+        assert Path(doc.reference_file_path).read_bytes() == b"reference"
+        assert doc.document_metadata == {"issuer": "b"}
+        assert db.query(DocumentChunk).filter_by(document_id=doc.id).one().knowledge_base_id == dest
+        assert db.query(LegalInstrument).filter_by(document_id=doc.id).one().knowledge_base_id == dest
+        assert db.query(Entity).filter_by(knowledge_base_id=dest).one().attributes["document_id"] == doc.id
+        assert not db.get(DocumentMetadataTemplate, doc.metadata_template_id).is_active
+        assert (
+            db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=dest, code="land").one().name
+            == "Existing"
+        )
+
+
+def test_append_permissions(sample, append_target):
+    from app.models import KbOwner
+
+    tc, url, folder = sample
+    for endpoint in ("/duplicate-preview", "/duplicate"):
+        assert tc.post(url + endpoint, json={"mode": "append"}).status_code == 422
+        assert tc.post(url + endpoint, json={"mode": "append", "target_id": folder.name}).status_code == 409
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    with SessionLocal() as db:
+        db.query(User).one().role = "user"
+        db.query(KbOwner).filter_by(kb_id=append_target["target_id"]).delete()
+        db.commit()
+    tc.headers["Idempotency-Key"] = "denied"
+    for endpoint in ("/duplicate-preview", "/duplicate"):
+        assert (
+            tc.post(
+                url + endpoint, json={k: v for k, v in append_target.items() if k != "preview_token"}
+            ).status_code
+            == 403
+        )
+    work()
+    status = "/api/v1/duplication-jobs/" + result["id"]
+    assert tc.get(status).json()["status"] == "failed"
+    assert tc.post(status + "/retry").status_code == 403
+    assert tc.post(status + "/cancel").is_success
+    work()
+    assert tc.get(status).json()["status"] == "cancelled"
+
+
+def test_append_cancel_remote(sample, append_target, monkeypatch):
+    from app import duplication, services
+
+    tc, url, _ = sample
+    dest = append_target["target_id"]
+    remote = {"existing"}
+
+    class Engine:
+        enabled = True
+
+        def list_remote_documents(self):
+            return [dict(knowledge_base_id=dest, document_id=i, id=i) for i in remote]
+
+        def delete_remote_documents(self, keys):
+            remote.difference_update(keys)
+
+    def interrupt(db, engine, doc, text, job):
+        assert doc.knowledge_base_id == dest
+        remote.add(doc.id)
+        raise SystemExit
+
+    monkeypatch.setattr(duplication, "LightRAGRetrievalEngine", Engine)
+    monkeypatch.setattr(services, "index_in_engine", interrupt)
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    with pytest.raises(SystemExit):
+        work()
+    assert len(remote) == 2
+    assert tc.post("/api/v1/duplication-jobs/" + result["id"] + "/cancel").is_success
+    work()
+    assert remote == {"existing"}
+    with SessionLocal() as db:
+        doc = db.query(Document).filter_by(knowledge_base_id=dest).one()
+        assert Path(doc.storage_path).read_bytes() == b"a"
+        assert db.get(KnowledgeBase, dest).status == "active"
+
+
+def test_append_conflict_after_submit(sample, append_target):
+    tc, url, _ = sample
+    dest = append_target["target_id"]
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    with SessionLocal() as db:
+        db.add(
+            Document(
+                knowledge_base_id=dest,
+                original_filename="later",
+                stored_filename="later",
+                storage_path="later",
+                file_size=1,
+                mime_type="text/markdown",
+                checksum_sha256=hashlib.sha256(b"b").hexdigest(),
+                status="completed",
+            )
+        )
+        db.commit()
+    work()
+    status = "/api/v1/duplication-jobs/" + result["id"]
+    data = tc.get(status).json()
+    assert data["status"] == "completed" and data["skipped"] == 2 and data["completed"] == 0
+    with SessionLocal() as db:
+        assert {d.original_filename for d in db.query(Document).filter_by(knowledge_base_id=dest)} == {
+            "later",
+            "renamed.md",
+        }
+
+
+def test_append_shared_graph_and_template(sample, append_target):
+    tc, url, folder = sample
+    dest = append_target["target_id"]
+    with SessionLocal() as db:
+        template = db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=dest).one()
+        template.name, template.version = "Land", 3
+        template.fields = (
+            db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=folder.name).one().fields
+        )
+        template_id = template.id
+        db.query(Entity).filter_by(knowledge_base_id=folder.name, name="b").one().identity_key = "shared"
+        db.add(
+            Entity(knowledge_base_id=dest, identity_key="shared", name="original", canonical_name="original")
+        )
+        db.commit()
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    work()
+    assert tc.get("/api/v1/duplication-jobs/" + result["id"]).json()["status"] == "completed"
+    with SessionLocal() as db:
+        entity = db.query(Entity).filter_by(knowledge_base_id=dest).one()
+        assert entity.name == "original" and entity.source_count == 1
+        doc = db.get(Document, db.query(EntitySource).filter_by(entity_id=entity.id).one().document_id)
+        assert doc.knowledge_base_id == dest and doc.metadata_template_id == template_id
+        assert db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=dest).count() == 1
+
+
+def test_lightrag_rejects_staged_append(sample, append_target, monkeypatch):
+    from app import duplication, services
+    from app.retrieval import RetrievalEvidence
+
+    tc, url, _ = sample
+    dest = append_target["target_id"]
+
+    class Engine:
+        enabled = True
+
+        def query(self, *args):
+            return RetrievalEvidence([{"document_id": self.did, "excerpt": "mock"}], [], [], [], None)
+
+    def interrupt(db, engine, doc, text, job):
+        Engine.did = doc.id
+        raise SystemExit
+
+    monkeypatch.setattr(duplication, "LightRAGRetrievalEngine", Engine)
+    monkeypatch.setattr(services, "index_in_engine", interrupt)
+    tc.post(url + "/duplicate", json=append_target)
+    with pytest.raises(SystemExit):
+        work()
+    with SessionLocal() as db:
+        assert db.get(Document, Engine.did).knowledge_base_id != dest
+        assert not services._query_lightrag(db, Engine(), "test", [dest], 5).sources
+
+
+def test_append_preserves_amendment_to_duplicate(sample, append_target):
+    from app.models import LegalInstrumentRelation
+
+    tc, url, folder = sample
+    dest = append_target["target_id"]
+    with SessionLocal() as db:
+
+        def inst(n):
+            d = db.query(Document).filter_by(knowledge_base_id=folder.name, original_filename=n).one()
+            return db.query(LegalInstrument).filter_by(document_id=d.id).one()
+
+        a, b = inst("a"), inst("b")
+        old = db.query(Document).filter_by(knowledge_base_id=dest).one()
+        db.add(LegalInstrument(knowledge_base_id=dest, document_id=old.id))
+        db.add(
+            LegalInstrumentRelation(
+                knowledge_base_id=folder.name,
+                source_instrument_id=b.id,
+                target_instrument_id=a.id,
+                relation="AMENDS",
+                review_status="verified",
+            )
+        )
+        db.commit()
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    work()
+    assert tc.get("/api/v1/duplication-jobs/" + result["id"]).json()["status"] == "completed"
+    with SessionLocal() as db:
+        relation = db.query(LegalInstrumentRelation).filter_by(knowledge_base_id=dest).one()
+        target = db.get(LegalInstrument, relation.target_instrument_id)
+        assert target.knowledge_base_id == dest and target.status == "amended"
+
+
+def test_append_rejects_stale_preview(sample, append_target):
+    tc, url, folder = sample
+    assert (
+        tc.post(
+            url + "/duplicate-preview", json={"mode": "append", "target_id": append_target["target_id"]}
+        ).json()["documents"]
+        == 1
+    )
+    with SessionLocal() as db:
+        db.query(Document).filter_by(
+            knowledge_base_id=folder.name, original_filename="failed"
+        ).one().status = "completed"
+        db.commit()
+    result = tc.post(url + "/duplicate", json=append_target)
+    assert result.status_code == 409 and "PREVIEW_CHANGED" in result.text
+    assert (
+        tc.post(
+            url + "/duplicate", json={"mode": "append", "target_id": append_target["target_id"]}
+        ).status_code
+        == 409
+    )
+    assert not tc.get("/api/v1/duplication-jobs").json()
+
+
+def test_append_reuses_archived_schema(sample, append_target):
+    tc, url, folder = sample
+    dest = append_target["target_id"]
+    for i in range(2):
+        if i:
+            with SessionLocal() as db:
+                db.query(Document).filter_by(
+                    knowledge_base_id=folder.name, original_filename="failed"
+                ).one().status = "completed"
+                db.commit()
+        append_target["preview_token"] = tc.post(
+            url + "/duplicate-preview", json={"mode": "append", "target_id": dest}
+        ).json()["preview_token"]
+        tc.headers["Idempotency-Key"] = "case" + str(i)
+        result = tc.post(url + "/duplicate", json=append_target).json()
+        work()
+        assert tc.get("/api/v1/duplication-jobs/" + result["id"]).json()["status"] == "completed"
+    with SessionLocal() as db:
+        assert db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=dest, name="Land").count() == 1
+
+
+def test_append_retry_skips_new_duplicate(sample, append_target):
+    tc, url, folder = sample
+    dest = append_target["target_id"]
+    with SessionLocal() as db:
+        db.query(Document).filter_by(
+            knowledge_base_id=folder.name, original_filename="failed"
+        ).one().status = "completed"
+        db.commit()
+    append_target["preview_token"] = tc.post(
+        url + "/duplicate-preview", json={"mode": "append", "target_id": dest}
+    ).json()["preview_token"]
+    (folder / "b").unlink()
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    work()
+    status = "/api/v1/duplication-jobs/" + result["id"]
+    assert tc.get(status).json()["failed"] == 1
+    with SessionLocal() as db:
+        db.add(
+            Document(
+                knowledge_base_id=dest,
+                original_filename="later",
+                stored_filename="later",
+                storage_path="later",
+                file_size=1,
+                mime_type="text/markdown",
+                checksum_sha256=hashlib.sha256(b"b").hexdigest(),
+                status="completed",
+            )
+        )
+        db.commit()
+    assert tc.post(status + "/retry").is_success
+    work()
+    data = tc.get(status).json()
+    assert data["status"] == "completed" and data["skipped"] == 2 and data["completed"] == 1
+    assert data["source_name"] == "Land Law" and data["name"] == "Existing"
+
+
+def test_append_duplicate_after_indexing(sample, append_target, monkeypatch):
+    from app import duplication, services
+
+    tc, url, _ = sample
+    dest = append_target["target_id"]
+    remote = {"existing"}
+
+    class Engine:
+        enabled = True
+
+        def list_remote_documents(self):
+            return [dict(knowledge_base_id=dest, document_id=i, id=i) for i in remote]
+
+        def delete_remote_documents(self, keys):
+            remote.difference_update(keys)
+
+    def upload_during_index(db, engine, doc, text, job):
+        remote.add(doc.id)
+        with SessionLocal() as other:
+            other.add(
+                Document(
+                    knowledge_base_id=dest,
+                    original_filename="later",
+                    stored_filename="later",
+                    storage_path="later",
+                    file_size=1,
+                    mime_type="text/markdown",
+                    checksum_sha256=hashlib.sha256(b"b").hexdigest(),
+                    status="completed",
+                )
+            )
+            other.commit()
+
+    monkeypatch.setattr(duplication, "LightRAGRetrievalEngine", Engine)
+    monkeypatch.setattr(services, "index_in_engine", upload_during_index)
+    result = tc.post(url + "/duplicate", json=append_target).json()
+    work()
+    status = "/api/v1/duplication-jobs/" + result["id"]
+    assert tc.get(status).json()["status"] == "queued"
+    work()
+    data = tc.get(status).json()
+    assert data["status"] == "completed" and data["skipped"] == 2 and data["completed"] == 0
+    assert remote == {"existing"}
+    with SessionLocal() as db:
+        assert db.query(Document).filter_by(knowledge_base_id=dest).count() == 2
+        assert db.query(DocumentMetadataTemplate).filter_by(knowledge_base_id=dest).count() == 1

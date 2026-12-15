@@ -41,3 +41,13 @@ test("all jobs finishing during a poll get a notice", async ()=>{
   const api=async path=>path.split("/").at(-1);
   assert.deepEqual(await finishedCopies(api,[{id:"a"},{id:"b"},{id:"c"}],[{id:"b"}]),["a","c"]);
 });
+
+test("append identifies both ends without exposing restricted names",async ()=>{
+  const {copyTitle,copyHint}=await import("../src/copy-requests.mjs");
+  const job={mode:"append",source_name:"Land Law",name:"Target"};
+  assert.equal(copyTitle(job),"Land Law → Target");
+  assert.equal(copyTitle({...job,source_access:false,name:"—"}),"—");
+  assert.equal(copyHint("CHECKSUM_MISMATCH"),"copy.checkFile");
+  assert.equal(copyHint("RETRIEVAL_ENGINE_BUSY"),"copy.checkService");
+  assert.equal(copyHint("TARGET_UNAVAILABLE"),"copy.checkAccess");
+});

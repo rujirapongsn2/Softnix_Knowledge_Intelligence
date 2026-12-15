@@ -32,3 +32,15 @@ export async function finishedCopies(api, previous, current) {
   const finished = previous.filter(job => !active.has(job.id));
   return Promise.all(finished.map(job => api("/v1/duplication-jobs/" + job.id)));
 }
+
+export function copyTitle(job) {
+  return job.mode === "append" && job.source_name && job.source_access !== false
+    ? job.source_name + " → " + job.name : job.name;
+}
+
+export function copyHint(code) {
+  if (["SOURCE_CHANGED","FILE_NOT_FOUND","CHECKSUM_MISMATCH","MISSING_TEXT","MISSING_CHUNKS"].includes(code)) return "copy.checkFile";
+  if (["SOURCE_UNAVAILABLE","TARGET_UNAVAILABLE"].includes(code)) return "copy.checkAccess";
+  if (/^(RETRIEVAL_ENGINE|EMBEDDING|LLM)_/.test(code)) return "copy.checkService";
+  return "copy.checkJob";
+}

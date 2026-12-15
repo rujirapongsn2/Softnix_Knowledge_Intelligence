@@ -254,7 +254,7 @@ def resolve_instrument_statuses(db: Session, knowledge_base_id: str) -> dict[str
         if relation.relation in _WHOLE_INSTRUMENT_REPEAL_STATUS:
             new_status = _WHOLE_INSTRUMENT_REPEAL_STATUS[relation.relation]
             set_status(target, new_status, f"{new_status} by {source.id} via verified {relation.relation}")
-            if not target.effective_to:
+            if target.status_source != "manual" and not target.effective_to:
                 target.effective_to = source.effective_from or target.effective_to
         elif relation.relation == "AMENDS" and target.status not in {"repealed", "superseded"}:
             set_status(target, "amended", f"amended by {source.id} via verified AMENDS")

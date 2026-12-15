@@ -799,7 +799,8 @@ def disable_kb(kb_id: str, user: User = Depends(current_admin), db: Session = De
 
 @app.delete("/api/v1/knowledge-bases/{kb_id}")
 def delete_kb(kb_id: str, user: User = Depends(current_admin), db: Session = Depends(get_db)):
-    kb = db.get(KnowledgeBase, kb_id)
+    # Serialize the empty check with append publication into an empty KB.
+    kb = db.get(KnowledgeBase, kb_id, with_for_update=True)
     if not kb or kb.deleted_at:
         raise HTTPException(404, "Knowledge base not found")
     assert_kb_edit(db, user, kb_id)

@@ -14,3 +14,4 @@
 .copy-file button { text-align:start; color:#175b98; text-decoration:underline; overflow-wrap:anywhere; cursor:pointer; }
 .copy-file span { margin-inline-start:auto; }
 .copy-job details { min-width:0; }
+.copy-drawer .native-field select { width:100%; min-width:0; max-width:100%; text-overflow:ellipsis; }

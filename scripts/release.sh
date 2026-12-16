@@ -22,7 +22,7 @@ cd "$(git rev-parse --show-toplevel)"
 git fetch --quiet --tags origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main differs from origin/main (push or pull first)"
 
-latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+latest=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
 latest=${latest:-v0.0.0}
 IFS=. read -r major minor patch <<<"${latest#v}"
 case $bump in
@@ -33,6 +33,7 @@ case $bump in
 esac
 [[ $next =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a vX.Y.Z version: $next"
 git rev-parse -q --verify "refs/tags/$next" >/dev/null && die "$next already exists"
+[ "$(printf '%s\n' "$latest" "$next" | sort -V | tail -1)" = "$next" ] || die "$next is not newer than $latest"
 
 if [ "$latest" = v0.0.0 ]; then range=HEAD; else range="$latest..HEAD"; fi
 changes=$(git log --no-merges --format='- %s' "$range")

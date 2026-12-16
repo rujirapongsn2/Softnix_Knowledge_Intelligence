@@ -127,4 +127,6 @@ Harbor:
 GitHub Actions secrets: `HARBOR_USERNAME`, `HARBOR_PASSWORD` (robot `robot$ski+ci-push`) และ `ANYDOC_TOKEN` ถ้า repo Anydoc-ocr เป็น private
 Variable (optional): `ANYDOC_REF` เปลี่ยน commit ของ Anydoc-ocr ที่ใช้ build
 
-ออก release: `git tag v1.0.0 && git push origin v1.0.0` หรือกด Run workflow ที่ Actions > release
+ออก release: บน `main` ที่ clean และตรงกับ `origin/main` รัน `make release` (patch เช่น v1.0.3 → v1.0.4), `make release BUMP=minor`, `BUMP=major` หรือ `BUMP=v1.2.0` ใส่ `DRY_RUN=1` เพื่อดูเวอร์ชันถัดไปและรายการ commit โดยไม่สร้าง tag
+สคริปต์ `scripts/release.sh` จะถามยืนยัน แล้วสร้าง annotated tag (ข้อความเป็นรายการ commit ตั้งแต่ tag ก่อนหน้า) และ push tag ซึ่งเริ่ม workflow release หรือกด Run workflow ที่ Actions > release
+หมายเลขเวอร์ชันแสดงใต้เมนูด้านซ้ายของหน้าเว็บ: image จาก CI ใช้ชื่อ tag (หรือ `sha-<commit>` ถ้ากด Run workflow โดยไม่ใส่ version) ส่วน `make up` ใช้ `git describe` และ `docker compose` ตรงๆ แสดง `dev` ถ้าไม่ได้ตั้ง `APP_VERSION`

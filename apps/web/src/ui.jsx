@@ -134,12 +134,13 @@ export function Toast({body, type = "info", onDismiss, isAutoHide = false, autoH
   return <div className={join("snx-toast", `snx-toast-${type}`)} role={type === "error" ? "alert" : "status"}><span>{body}</span><button type="button" onClick={onDismiss} aria-label={dismissLabel}>×</button></div>;
 }
 
-export function SideNav({header, topContent, children, collapsible = false, mobileOpen = false, ariaLabel, expandLabel, collapseLabel}) {
+export function SideNav({header, topContent, footer, children, collapsible = false, mobileOpen = false, ariaLabel, expandLabel, collapseLabel}) {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("softnix:rail-collapsed") === "1");
   const toggle = () => { const next = !collapsed; setCollapsed(next); localStorage.setItem("softnix:rail-collapsed", next ? "1" : "0"); };
   return <aside className={join("snx-rail", collapsed && "snx-rail-collapsed", mobileOpen && "snx-rail-mobile-open")} aria-label={ariaLabel}>
     <div className="snx-rail-brand">{header}{collapsible && <button type="button" className="snx-icon-button snx-rail-toggle" onClick={toggle} aria-label={collapsed ? expandLabel : collapseLabel}>{collapsed ? "›" : "‹"}</button>}</div>
     <div className="snx-rail-create">{topContent}</div><nav className="snx-rail-nav">{children}</nav>
+    {footer && <div className="snx-rail-footer">{footer}</div>}
   </aside>;
 }
 

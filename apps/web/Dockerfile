@@ -5,6 +5,9 @@ ENV VITE_MAX_FILE_SIZE_MB=$MAX_FILE_SIZE_MB
 COPY package.json .
 RUN npm install
 COPY . .
+# Shown under the side navigation. Declared after npm install so a new version keeps that layer cached.
+ARG APP_VERSION=dev
+ENV VITE_APP_VERSION=$APP_VERSION
 RUN npm run build
 FROM nginx:alpine
 # MAX_FILE_SIZE_MB is read again at container start (config.js and nginx client_max_body_size); the build-arg

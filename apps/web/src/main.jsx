@@ -45,6 +45,7 @@ const isPdfDocument = document => {
 };
 // /config.js is written when the web container starts (docker/40-ski-config.sh), so MAX_FILE_SIZE_MB in .env
 // takes effect without a rebuild. The build-time VITE_MAX_FILE_SIZE_MB stays as the fallback.
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || "dev";
 const MAX_FILE_SIZE_MB = Math.max(1, Number(globalThis.__SKI_CONFIG__?.maxFileSizeMb || import.meta.env.VITE_MAX_FILE_SIZE_MB || 100));
 const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024;
 const WORKSPACE_VIEWS = new Set(["knowledge-bases", "documents", "search", "explore", "mcp-tokens", "ingest-tokens", "system-status", "logs", "users", "groups", "profile"]);
@@ -767,7 +768,7 @@ function App() {
     clearPdfPreview();
     writeWorkspaceRoute(view, selectedKbId, {replace: true});
   };
-  const sideNav = <SideNav header={<div className="brand-lockup"><img src="/softnix-mark.png" alt=""/><SideNavHeading superheading={t("brand.by")} heading="Knowledge Intelligence"/></div>} topContent={<Button label={t("sideNav.newKnowledgeBase")} variant="primary" onClick={() => switchView("knowledge-bases")}/>} collapsible ariaLabel={t("ui.primaryNavigation")} expandLabel={t("ui.expandNavigation")} collapseLabel={t("ui.collapseNavigation")}>
+  const sideNav = <SideNav header={<div className="brand-lockup"><img src="/softnix-mark.png" alt=""/><SideNavHeading superheading={t("brand.by")} heading="Knowledge Intelligence"/></div>} topContent={<Button label={t("sideNav.newKnowledgeBase")} variant="primary" onClick={() => switchView("knowledge-bases")}/>} footer={<span className="app-version" title={`Knowledge Intelligence ${APP_VERSION}`}>{APP_VERSION}</span>} collapsible ariaLabel={t("ui.primaryNavigation")} expandLabel={t("ui.expandNavigation")} collapseLabel={t("ui.collapseNavigation")}>
     <SideNavSection title={t("sideNav.category.knowledge")} subtitle={t("sideNav.category.knowledge.subtitle")} className="side-nav-category">
       <SideNavItem icon={<Database weight="regular"/>} label={t("workflow.knowledgeBases")} isSelected={activeView === "knowledge-bases"} onClick={() => switchView("knowledge-bases")}/>
       <SideNavItem icon={<FileText weight="regular"/>} label={t("workflow.documents")} isSelected={activeView === "documents"} onClick={() => switchView("documents")}/>

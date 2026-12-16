@@ -68,6 +68,7 @@ services:
       context: ./apps/web
       args:
         MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-100}
+        APP_VERSION: ${APP_VERSION:-dev}
     restart: unless-stopped
     environment:
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-100}

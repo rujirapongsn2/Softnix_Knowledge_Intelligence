@@ -72,6 +72,16 @@ jobs:
           # Public today; a private repo needs the ANYDOC_TOKEN secret.
           token: ${{ secrets.ANYDOC_TOKEN || github.token }}
 
+      - name: App version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v=$GITHUB_REF_NAME
+          elif [ -n "$INPUT_VERSION" ]; then v=$INPUT_VERSION
+          else v="sha-${GITHUB_SHA::7}"; fi
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to Harbor
@@ -102,6 +112,7 @@ jobs:
           build-contexts: ${{ matrix.image == 'api' && 'anydoc=_anydoc' || '' }}
           build-args: |
             ANYDOC_SRC=/
+            APP_VERSION=${{ steps.version.outputs.value }}
           provenance: false
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}

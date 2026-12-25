@@ -14,6 +14,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # A fresh install already has this table: 0001 creates the tables from the current models.
+    if sa.inspect(op.get_bind()).has_table("provider_holds"):
+        return
     op.create_table(
         "provider_holds",
         sa.Column("provider", sa.String(30), primary_key=True),

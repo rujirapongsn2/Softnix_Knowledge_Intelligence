@@ -17,9 +17,14 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("documents", sa.Column("external_id", sa.String(200), nullable=True))
-    op.create_index("uq_document_external_id_live", "documents", ["knowledge_base_id", "external_id"], unique=True,
-                    postgresql_where=sa.text("deleted_at IS NULL AND external_id IS NOT NULL"))
+    # A fresh install already has both: 0001 creates the tables from the current models. They are checked one by one
+    # because an interrupted run on SQLite, or create_all in development, can leave only some of them.
+    inspector = sa.inspect(op.get_bind())
+    if "external_id" not in {column["name"] for column in inspector.get_columns("documents")}:
+        op.add_column("documents", sa.Column("external_id", sa.String(200), nullable=True))
+    if "uq_document_external_id_live" not in {index["name"] for index in inspector.get_indexes("documents")}:
+        op.create_index("uq_document_external_id_live", "documents", ["knowledge_base_id", "external_id"], unique=True,
+                        postgresql_where=sa.text("deleted_at IS NULL AND external_id IS NOT NULL"))
 
 
 def downgrade() -> None:

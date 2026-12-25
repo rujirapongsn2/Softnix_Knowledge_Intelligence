@@ -1,5 +1,6 @@
 """Index each member of multi-select metadata independently."""
 from alembic import op
+import sqlalchemy as sa
 
 
 revision = "0034_multi_select_metadata"
@@ -9,6 +10,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # A fresh install never had it: 0001 creates the tables from the current models.
+    constraints = sa.inspect(op.get_bind()).get_unique_constraints("document_metadata_values")
+    if "uq_document_metadata_value" not in {constraint["name"] for constraint in constraints}:
+        return
     with op.batch_alter_table("document_metadata_values") as batch_op:
         batch_op.drop_constraint("uq_document_metadata_value", type_="unique")
 

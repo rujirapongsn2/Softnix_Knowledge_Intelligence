@@ -11,6 +11,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # A fresh install already has the renamed columns: 0001 creates the tables from the current models.
+    if "reference_file_path" in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("documents")}:
+        return
     with op.batch_alter_table("documents") as batch_op:
         batch_op.alter_column("reference_pdf_path", new_column_name="reference_file_path", existing_type=sa.String(1000))
         batch_op.alter_column("reference_pdf_filename", new_column_name="reference_file_filename", existing_type=sa.String(500))

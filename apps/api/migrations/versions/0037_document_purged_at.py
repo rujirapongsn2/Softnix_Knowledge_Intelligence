@@ -10,6 +10,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # A fresh install already has this column: 0001 creates the tables from the current models.
+    if "purged_at" in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("documents")}:
+        return
     with op.batch_alter_table("documents") as batch_op:
         batch_op.add_column(sa.Column("purged_at", sa.DateTime(), nullable=True))
 

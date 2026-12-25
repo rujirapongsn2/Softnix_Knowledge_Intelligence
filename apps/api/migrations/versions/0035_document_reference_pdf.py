@@ -11,6 +11,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # A fresh install already has these columns, under the names 0036 gives them: 0001 creates the tables from the current models.
+    if "reference_file_path" in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("documents")}:
+        return
     with op.batch_alter_table("documents") as batch_op:
         batch_op.add_column(sa.Column("reference_pdf_path", sa.String(length=1000), nullable=True))
         batch_op.add_column(sa.Column("reference_pdf_filename", sa.String(length=500), nullable=True))

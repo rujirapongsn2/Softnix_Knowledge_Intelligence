@@ -36,7 +36,7 @@ case "${1:-}" in
       docker save $(cat "$work/images/list.txt") | gzip -1 > "$work/images/images.tar.gz"
     fi
     cp docker-compose.release.yml .env.release.example "$work/"
-    cp deploy/install.sh deploy/offline-bundle.sh deploy/check_services.sh deploy/backup.sh deploy/restore.sh "$work/deploy/"
+    cp deploy/install.sh deploy/offline-bundle.sh deploy/check_services.sh deploy/backup.sh deploy/restore.sh deploy/service-control.sh "$work/deploy/"
     cp -R deploy/lightrag-patches "$work/deploy/"
     cp docs/INSTALL_HARBOR.md "$work/docs/"
     sed -i.bak "s/^SKI_VERSION=.*/SKI_VERSION=$version/" "$work/.env.release.example" && rm -f "$work/.env.release.example.bak"

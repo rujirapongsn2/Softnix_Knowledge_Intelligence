@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Restore a backup written by deploy/backup.sh. Run from the repository root of a checkout that can build the
 # stack (README, install steps 1-2):
-#     bash deploy/restore.sh BACKUP_DIR [--no-worker] [--force]
+#     bash deploy/restore.sh BACKUP_DIR [--no-worker] [--force] [--start | --no-start]
+# All services are stopped before data is replaced. Once the restored counts match the backup, it asks whether to
+# start all services; --start and --no-start answer in advance, and without a terminal they are started.
 # The compose project is the usual one unless COMPOSE_PROJECT_NAME says otherwise, so a rehearsal can restore
 # beside a live installation without touching it:
 #     COMPOSE_PROJECT_NAME=skrestore API_PORT=8101 WEB_PORT=8181 bash deploy/restore.sh BACKUP_DIR --no-worker
@@ -15,6 +17,8 @@ cd "$(dirname "$0")/.."
 
 # The user and database come from the postgres container's own environment (POSTGRES_USER/POSTGRES_DB).
 sql() { docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "$1"' sh "$1"; }
+# The postgres image is always here; pulling another one would fail on an offline machine.
+helper() { docker inspect -f '{{.Config.Image}}' "$(docker compose ps -aq postgres | head -1)"; }
 counts() {
   local neo4j
   neo4j=$(docker compose exec -T neo4j sh -c 'cypher-shell -u neo4j -p "${NEO4J_AUTH#neo4j/}" --format plain "MATCH (n) RETURN count(n)"' | tail -1)
@@ -23,18 +27,19 @@ counts() {
     "$(sql "select count(*) from document_chunks")" \
     "$(sql "select count(*) from lightrag_doc_status where status = 'processed'")" \
     "$neo4j" \
-    "$(docker compose exec -T api sh -c 'find /data/files -type f | wc -l' | tr -d ' ')"
+    "$(docker run --rm --volumes-from "$(docker compose ps -aq api | head -1)":ro "$(helper)" sh -c 'find /data/files -type f | wc -l' | tr -d ' ')"
 }
 if [ "${1:-}" = --counts ]; then counts; exit 0; fi
 
-BACKUP="" NO_WORKER=0 FORCE=0
+BACKUP="" NO_WORKER=0 FORCE=0 START=ask
 for arg in "$@"; do
-  case "$arg" in --no-worker) NO_WORKER=1 ;; --force) FORCE=1 ;; -*) echo "unknown option $arg" >&2; exit 2 ;; *) BACKUP=$arg ;; esac
+  case "$arg" in --no-worker) NO_WORKER=1 ;; --force) FORCE=1 ;; --start) START=yes ;; --no-start) START=no ;; -*) echo "unknown option $arg" >&2; exit 2 ;; *) BACKUP=$arg ;; esac
 done
-[ -n "$BACKUP" ] && [ -f "$BACKUP/manifest.json" ] || { echo "usage: bash deploy/restore.sh BACKUP_DIR [--no-worker] [--force]" >&2; exit 2; }
-log() { printf '[%s] %s: %s\n' "$(date +%T)" "${PROJECT:-restore}" "$*"; }
+[ -n "$BACKUP" ] && [ -f "$BACKUP/manifest.json" ] || { echo "usage: bash deploy/restore.sh BACKUP_DIR [--no-worker] [--force] [--start | --no-start]" >&2; exit 2; }
+log() { printf '[%s] %s: %s\n' "$(date +%T)" "${PROJECT:-restore}" "$*" || true; }
 quiet() { local output; output=$("$@" 2>&1) || { printf '%s\n' "$output" | tail -20; return 1; }; }
-env_value() { grep -E "^$1=" "$2" | tail -1 | cut -d= -f2- || true; }
+# shellcheck source=deploy/service-control.sh
+. deploy/service-control.sh
 
 log "verify $BACKUP"
 python3 - "$BACKUP" <<'EOF'
@@ -66,13 +71,19 @@ existing=$(sql "select count(*) from information_schema.tables where table_name 
 if [ "$existing" != 0 ] && [ "$(sql "select count(*) from documents")" != 0 ] && [ "$FORCE" = 0 ]; then
   log "this project already holds documents; pass --force to replace them"; exit 1
 fi
-# Stopped only now, so a refused restore leaves a running installation as it was.
-docker compose stop worker api lightrag neo4j >/dev/null 2>&1 || true
+log "build"  # before anything is replaced: a failed build or pull leaves the installation as it was
+quiet docker compose build
+quiet docker compose pull --ignore-buildable --policy missing
+
+log "stop all services; postgres comes back alone to be restored"
+docker compose stop -t 120 >/dev/null 2>&1
+trap 'log "RESTORE FAILED: the data is incomplete, so services were not started. Fix the cause and run again with --force"' EXIT
+quiet docker compose up -d --wait postgres
+log "postgres data"
 sql "set client_min_messages = warning; drop schema public cascade; create schema public;" >/dev/null
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --exit-on-error' < "$BACKUP/postgres.dump"
 
-log "build, then neo4j and files"
-quiet docker compose build
+log "neo4j and files"
 quiet docker compose create neo4j api
 volume_of() {
   docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Name}}{{end}}{{end}}" "$(docker compose ps -aq "$1" | head -1)"
@@ -81,17 +92,12 @@ for pair in "neo4j /data neo4j.tgz" "api /data/files files.tgz"; do
   set -- $pair
   volume=$(volume_of "$1" "$2")
   [ -n "$volume" ] || { log "no volume on $1:$2"; exit 1; }
-  docker run --rm -v "$volume":/data -v "$(cd "$BACKUP" && pwd)":/backup:ro alpine \
-    sh -c "find /data -mindepth 1 -delete && tar xzf /backup/$3 -C /data"
+  docker run --rm -v "$volume":/data -v "$(cd "$BACKUP" && pwd)":/backup:ro "$(helper)" \
+    sh -c "find /data -mindepth 1 -delete && tar xzf /backup/$3 --numeric-owner -C /data"
 done
 
-log "start"
-if [ "$NO_WORKER" = 1 ]; then quiet docker compose up -d --scale worker=0
-else quiet docker compose up -d; fi
-api_port=${API_PORT:-$(env_value API_PORT .env)}
-for _ in $(seq 90); do curl -sf "http://127.0.0.1:${api_port:-8001}/ready" >/dev/null && break; sleep 5; done
-curl -s "http://127.0.0.1:${api_port:-8001}/ready"; echo
-
+quiet docker compose up -d neo4j
+wait_for_databases
 log "compare with the backup"
 counts | python3 -c '
 import json, sys
@@ -101,4 +107,14 @@ for name, value in expected.items():
     mark = "ok  " if actual.get(name) == value else "FAIL"
     print(f"  {mark}  {name}: backup {value}, restored {actual.get(name)}")
 sys.exit(0 if actual == expected else 1)' "$BACKUP/manifest.json"
+trap - EXIT
 log "restored"
+if want_start "$START"; then
+  log "start all services"
+  if [ "$NO_WORKER" = 1 ]; then quiet docker compose up -d --scale worker=0
+  else quiet docker compose up -d; fi
+  wait_until_ready
+else
+  docker compose stop >/dev/null 2>&1
+  log "all services are stopped; start them with: $(start_command up -d $([ "$NO_WORKER" = 0 ] || echo "--scale worker=0"))"
+fi

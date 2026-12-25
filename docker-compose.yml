@@ -62,7 +62,8 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-skip}:${POSTGRES_PASSWORD:-skip}@postgres:5432/${POSTGRES_DB:-skip}
-    depends_on: [postgres]
+    depends_on:
+      postgres: {condition: service_healthy}
   web:
     build:
       context: ./apps/web

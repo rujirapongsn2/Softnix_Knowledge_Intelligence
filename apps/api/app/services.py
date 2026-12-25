@@ -7,6 +7,7 @@ import time
 import uuid
 import zipfile
 from urllib.parse import parse_qs, urlsplit
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from datetime import date, datetime, timedelta
@@ -16,13 +17,15 @@ from threading import BoundedSemaphore
 from bs4 import BeautifulSoup
 from docx import Document as WordDocument
 import httpx
+from fastapi import HTTPException
 from markitdown import MarkItDown
-from sqlalchemy import Text, and_, cast, func, or_, text
+from sqlalchemy import ARRAY, Float, String, Text, and_, cast, func, literal, or_, select, text, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Load, Session, aliased
 
 from .config import get_settings
 from .db import SessionLocal
+from .request_budget import remaining_timeout
 from .graph_store import Neo4jGraphStore
 from .legal_registry import AUTHORITY_LEVELS, classify_kind, normalize_family_key, parse_provision_refs, parse_thai_date, provision_number_matches, resolve_instrument_statuses
 from .legal_resolver import resolve_legal_context
@@ -3105,9 +3108,10 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
                                 detail="not configured" if not engine.enabled else "requires one Knowledge Base")
     else:
         db_channels[RetrievalChannel.LIGHTRAG] = lambda session: _query_lightrag(session, engine, query, kb_ids, candidate_limit, trace, plan)
+    _release_connection(db)
     futures = {}
     channel_results = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(db_channels))) as executor:
+    with _retrieval_slot(), ThreadPoolExecutor(max_workers=max(1, len(db_channels))) as executor:
         for channel, callback in db_channels.items():
             if channel in plan.channels:
                 # Each thread needs its own copy to preserve the MCP deadline.
@@ -3184,6 +3188,7 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
     fused.sources = [{**source, "excerpt": select_passage(passage_query(query, source.get("title") or ""), source.get("excerpt") or "")}
                      for source in fused.sources]
     fused.sources = distinct_passages(fused.sources)
+    _release_connection(db)
     evidence = rerank_evidence(query, fused, limit, trace, plan.rerank_enabled)
     if len(evidence.sources) > limit:
         evidence = RetrievalEvidence([{**source, "citation_id": f"S{index}"} for index, source in enumerate(evidence.sources[:limit], 1)],
@@ -3227,6 +3232,7 @@ def query_documents(db: Session, query: str, kb_ids: list[str], limit: int,
             _append_retrieval_trace(trace, channel="answer_generation", system="LLM", status="skipped",
                                     started_at=started_at, detail="evidence only requested")
             return evidence
+        _release_connection(db)
         try:
             answer_client = LLMClient()
             evidence.answer = answer_client.answer_from_sources(query, evidence.sources)
@@ -3285,6 +3291,34 @@ def _expand_requested_legal_sections(db: Session, evidence: RetrievalEvidence, p
                                 detail="expanded requested provision to all section chunks")
     return RetrievalEvidence([{**source, "citation_id": f"S{index}"} for index, source in enumerate(rebuilt, 1)],
                              evidence.entities, evidence.relationships, evidence.paths, evidence.answer)
+
+
+# Searches whose channels may run at once. Each channel takes a pooled connection, and one that waits too long for it
+# drops out of the answer, so CONCURRENT_RETRIEVALS * 5 channels must fit in db.API_POOL with room for other requests.
+CONCURRENT_RETRIEVALS = 4
+_retrieval_slots = BoundedSemaphore(CONCURRENT_RETRIEVALS)
+
+
+@contextmanager
+def _retrieval_slot():
+    if not _retrieval_slots.acquire(timeout=remaining_timeout(60)):
+        remaining_timeout(0)  # raises MCP_TIMEOUT when the token's deadline passed
+        raise HTTPException(503, {"code": "RETRIEVAL_BUSY", "message": "Too many searches are running; try again shortly.",
+                                  "retryable": True})
+    try:
+        yield
+    finally:
+        _retrieval_slots.release()
+
+
+def _release_connection(db: Session | None) -> None:
+    """Give the request's pooled connection back before a wait on other threads or a model server.
+
+    Each search runs its channels on connections of their own. Searches that kept theirs while waiting for those
+    could fill the pool and wait on each other until it timed out. Retrieval only reads, so nothing is pending.
+    """
+    if db is not None:
+        db.commit()
 
 
 def _run_retrieval_channel(callback, needs_db: bool):
@@ -3455,6 +3489,10 @@ def _prefer_consolidated_body_sources(db: Session, channels: list[RetrievalEvide
     return rebuilt
 
 
+# What a passage source shows. A whole Document row carries its metadata and template JSON, about 200 KB in memory.
+_PASSAGE_COLUMNS = (Load(Document).load_only(Document.id, Document.title), Load(DocumentChunk).defer(DocumentChunk.embedding))
+
+
 def query_database_vectors(db: Session, query: str, kb_ids: list[str], limit: int,
                            trace: list[dict] | None = None, plan: RetrievalPlan | None = None) -> RetrievalEvidence:
     started_at = time.monotonic()
@@ -3482,7 +3520,7 @@ def query_database_vectors(db: Session, query: str, kb_ids: list[str], limit: in
     distance = DocumentChunk.embedding.cosine_distance(query_vector)
     rows = db.query(DocumentChunk, Document, distance.label("distance")).join(
         Document, Document.id == DocumentChunk.document_id
-    ).filter(Document.status == "completed", Document.live(), DocumentChunk.embedding.is_not(None))
+    ).options(*_PASSAGE_COLUMNS).filter(Document.status == "completed", Document.live(), DocumentChunk.embedding.is_not(None))
     if kb_ids:
         rows = rows.filter(DocumentChunk.knowledge_base_id.in_(kb_ids))
     rows = _apply_published_filter(rows, plan)
@@ -3499,49 +3537,144 @@ def query_database_vectors(db: Session, query: str, kb_ids: list[str], limit: in
     return RetrievalEvidence(sources, [], [], [])
 
 
+KEYWORD_LIMIT = 12
+# Chunks holding the most, and the rarest, query words that are then compared as passages.
+KEYWORD_CANDIDATES = 200
+_THAI_PIECE_CHARS = 8
+_THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
+
+
+def _keywords(query: str) -> list[str]:
+    """The query's space-separated words. A bare \\w leaves out Thai vowel and tone marks, which cuts Thai words up."""
+    words = re.findall(r"[\w\u0e00-\u0e7f-]+", query.lower())
+    return list(dict.fromkeys(word for word in words if len(word) > 1))[:KEYWORD_LIMIT]
+
+
+def _substrings(words: list[str]) -> list[str]:
+    """What to look for inside unspaced Thai text: short words whole, a longer Thai run as overlapping pieces."""
+    pieces = []
+    for word in words:
+        if len(word) <= _THAI_PIECE_CHARS or not _THAI_RE.search(word):
+            pieces.append(word)
+        else:
+            starts = range(0, len(word) - _THAI_PIECE_CHARS, _THAI_PIECE_CHARS // 2)
+            pieces += [word[start:start + _THAI_PIECE_CHARS] for start in starts] + [word[-_THAI_PIECE_CHARS:]]
+    return list(dict.fromkeys(pieces))[:2 * KEYWORD_LIMIT]
+
+
+def _documents_by_metadata_text(db: Session, kb_ids: list[str], values: list[str]) -> list[list[str]]:
+    """For each value, the ids of the documents in scope whose metadata text contains it, from one scan."""
+    documents = db.query(Document.id, func.lower(func.coalesce(
+        Document.metadata_search_text, cast(Document.document_metadata, Text))).label("body"),
+    ).filter(Document.status == "completed", Document.live())
+    if kb_ids:
+        documents = documents.filter(Document.knowledge_base_id.in_(kb_ids))
+    # OFFSET 0 keeps PostgreSQL from inlining the subquery, which would lower-case every text once per value.
+    scan = documents.offset(0).subquery()
+    contains = [func.strpos(scan.c.body, value.lower()) > 0 for value in values]
+    rows = db.query(scan.c.id, *contains).filter(or_(*contains)).all()
+    return [[row[0] for row in rows if row[index]] for index in range(1, len(values) + 1)]
+
+
+def _in_documents(document_ids: list[str]):
+    # One array parameter: IN would send one per document, and PostgreSQL accepts at most 65,535.
+    return DocumentChunk.document_id == func.any(cast(document_ids, ARRAY(String)))
+
+
+def _rank_by_keywords(db: Session, base_rows, query: str, words: list[str], documents: list[list[str]], limit: int) -> list:
+    """The best chunks for a query no chunk holds whole.
+
+    A chunk matches a word in its own text (one full-text index scan per word) or in its document's metadata
+    (documents, one id list per word). The candidates are those with the highest sum of word weights, where a word
+    matching fewer chunks weighs more. They are ordered by how much of the query their text covers, and the first half
+    of the result holds a match for every word: that order cannot see a word under four characters or a metadata match.
+    """
+    vector = func.to_tsvector("simple", DocumentChunk.content)
+    matches = [(index, vector.op("@@")(func.plainto_tsquery("simple", word))) for index, word in enumerate(words)]
+    matches += [(index, _in_documents(ids)) for index, ids in enumerate(documents) if ids]
+    hits = union(*[base_rows.with_entities(DocumentChunk.id.label("id"), literal(index).label("word")).filter(match).statement
+                   for index, match in matches]).cte("hits")
+    frequency = select(hits.c.word, func.count().label("chunks")).group_by(hits.c.word).cte("frequency")
+    total = select(func.count()).select_from(hits).scalar_subquery()
+    score = func.sum(func.ln(1 + cast(total, Float) / frequency.c.chunks))
+    candidates = db.execute(select(hits.c.id, func.array_agg(hits.c.word)).join(frequency, frequency.c.word == hits.c.word)
+                            .group_by(hits.c.id).order_by(score.desc(), hits.c.id).limit(KEYWORD_CANDIDATES)).all()
+    return _best_passages(db, base_rows, query, {chunk_id: set(found) for chunk_id, found in candidates}, limit)
+
+
+def _best_passages(db: Session, base_rows, query: str, candidates: dict[str, set[int]], limit: int) -> list:
+    """The candidates (chunk id and the query words it matches) as ranked (chunk, document) rows."""
+    if not candidates:
+        return []
+    contents = db.query(DocumentChunk.id, DocumentChunk.content).filter(
+        DocumentChunk.id.in_(candidates)).order_by(DocumentChunk.id).all()
+    ranked = [contents[index][0] for index in rank_passages(query, [content for _, content in contents])]
+    best = _with_every_word(ranked, candidates, max(1, limit // 2))[:limit]
+    records = {record[0].id: record for record in base_rows.filter(DocumentChunk.id.in_(best)).all()}
+    return [records[chunk_id] for chunk_id in best if chunk_id in records]
+
+
+def _with_every_word(ranked: list[str], words_by_chunk: dict[str, set[int]], size: int) -> list[str]:
+    """Move up the best chunk of each word the first `size` chunks miss, keeping the order otherwise."""
+    covered = set().union(*[words_by_chunk[chunk_id] for chunk_id in ranked[:size]])
+    moved = []
+    for chunk_id in ranked[size:]:
+        if words_by_chunk[chunk_id] - covered and len(moved) < size:
+            moved.append(chunk_id)
+            covered |= words_by_chunk[chunk_id]
+    kept = [chunk_id for chunk_id in ranked if chunk_id not in moved]
+    split = size - len(moved)
+    return kept[:split] + moved + kept[split:]
+
+
 def query_database_chunks(db: Session, query: str, kb_ids: list[str], limit: int,
                           trace: list[dict] | None = None, plan: RetrievalPlan | None = None) -> RetrievalEvidence:
     started_at = time.monotonic()
-    words = [word for word in re.findall(r"[\w-]+", query.lower()) if len(word) > 1]
-    base_rows = db.query(DocumentChunk, Document).join(Document, Document.id == DocumentChunk.document_id).filter(
-        Document.status == "completed", Document.live()
-    )
+    postgres = db.get_bind().dialect.name == "postgresql"
+    words = _keywords(query)
+    base_rows = db.query(DocumentChunk, Document).join(Document, Document.id == DocumentChunk.document_id).options(
+        *_PASSAGE_COLUMNS).filter(Document.status == "completed", Document.live())
     if kb_ids:
         base_rows = base_rows.filter(DocumentChunk.knowledge_base_id.in_(kb_ids))
     base_rows = _apply_published_filter(base_rows, plan)
     base_rows = _apply_metadata_filter(base_rows, plan)
     base_rows = _apply_legal_filter(base_rows, plan)
     base_rows = _apply_provision_filter(base_rows, plan)
-    rows = base_rows
-    metadata_text = cast(Document.metadata_search_text, Text)
-    legacy_metadata_text = cast(Document.document_metadata, Text)
-    def searchable_metadata_predicate(pattern: str):
-        return or_(metadata_text.ilike(pattern), and_(Document.metadata_search_text.is_(None), legacy_metadata_text.ilike(pattern)))
     if plan and plan.named_document_ids:
-        records = base_rows.options(Load(Document).load_only(Document.id, Document.title),
-                                    Load(DocumentChunk).defer(DocumentChunk.embedding)).order_by(Document.id, DocumentChunk.chunk_index).all()
+        records = base_rows.order_by(Document.id, DocumentChunk.chunk_index).all()
         title = records[0][1].title if records else ""
         order = rank_passages(passage_query(query, title or ""), [chunk.content for chunk, document in records])
         records = [records[index] for index in order[:limit]]
-    elif words:
-        if db.get_bind().dialect.name == "postgresql":
-            vector = func.to_tsvector("simple", DocumentChunk.content)
-            tsquery = func.websearch_to_tsquery("simple", query)
-            rows = rows.filter(or_(vector.op("@@")(tsquery), searchable_metadata_predicate(f"%{query}%"))).order_by(func.ts_rank_cd(vector, tsquery).desc())
-        else:
-            rows = rows.filter(or_(*[DocumentChunk.content.ilike(f"%{word}%") for word in words[:8]], searchable_metadata_predicate(f"%{query}%")))
-    if not (plan and plan.named_document_ids):
-        records = rows.limit(limit).all()
-    if not records and words and db.get_bind().dialect.name == "postgresql":
-        # PostgreSQL simple FTS does not segment Thai. Retain FTS as the first
-        # choice, then use an explicit phrase/token fallback in the same scope.
-        records = base_rows.filter(or_(*[DocumentChunk.content.ilike(f"%{word}%") for word in words[:8]], *[searchable_metadata_predicate(f"%{word}%") for word in words[:8]])).limit(limit).all()
+    elif not words:
+        records = base_rows.limit(limit).all()
+    elif postgres:
+        vector = func.to_tsvector("simple", DocumentChunk.content)
+        tsquery = func.websearch_to_tsquery("simple", query)
+        # The metadata match is resolved to document ids first: in one OR across both tables PostgreSQL can use
+        # neither index and parses every chunk in scope.
+        matched = vector.op("@@")(tsquery)
+        whole_query, *by_word = _documents_by_metadata_text(db, kb_ids, [query, *words])
+        if whole_query:
+            matched = or_(matched, _in_documents(whole_query))
+        records = base_rows.filter(matched).order_by(func.ts_rank_cd(vector, tsquery).desc(), DocumentChunk.id).limit(limit).all()
+        if not records:
+            records = _rank_by_keywords(db, base_rows, query, words, by_word, limit)
+        if not records:
+            # Full-text search does not split Thai, so a word inside an unspaced run is found only as a substring.
+            found = base_rows.with_entities(DocumentChunk.id).filter(or_(*[
+                DocumentChunk.content.like(f"%{piece}%") if _THAI_RE.search(piece) else DocumentChunk.content.ilike(f"%{piece}%")
+                for piece in _substrings(words)])).limit(KEYWORD_CANDIDATES).all()
+            records = _best_passages(db, base_rows, query, {row[0]: set() for row in found}, limit)
+    else:
+        metadata_text = func.coalesce(Document.metadata_search_text, cast(Document.document_metadata, Text))
+        records = base_rows.filter(or_(*[DocumentChunk.content.ilike(f"%{piece}%") for piece in _substrings(words)],
+                                       metadata_text.ilike(f"%{query}%"))).limit(limit).all()
     sources = [{"citation_id": f"S{i}", "document_id": document.id, "title": document.title,
                 "chunk_id": chunk.id, "chunk_index": chunk.chunk_index, "excerpt": chunk.content, "relevance": 1.0 / i,
                 "section_kind": chunk.section_kind, "section_number": chunk.section_number, "section_label": chunk.section_label}
                for i, (chunk, document) in enumerate(records, 1)]
     system = ("PostgreSQL scoped passages" if plan and plan.named_document_ids else
-              "PostgreSQL full-text search" if db.get_bind().dialect.name == "postgresql" else "SQL text fallback")
+              "PostgreSQL full-text search" if postgres else "SQL text fallback")
     _append_retrieval_trace(trace, channel="full_text", system=system, status="used",
                             started_at=started_at, result_count=len(sources), detail="keyword retrieval")
     return RetrievalEvidence(sources, [], [], [])

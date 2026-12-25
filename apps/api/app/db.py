@@ -21,7 +21,10 @@ def engine_for(url: str | None = None, **pool):
     return create_engine(url, future=True, connect_args=connect_args, **options)
 
 
-engine = engine_for()
+# Room for services.CONCURRENT_RETRIEVALS searches of five channels each, plus ten for everything else. Postgres allows
+# 100 connections in total and LightRAG takes up to 20 of them.
+API_POOL = {"pool_size": 10, "max_overflow": 20}
+engine = engine_for(**API_POOL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 # The HTTP middleware writes its request-log row while the request's own session still holds its connection:

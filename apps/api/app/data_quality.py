@@ -19,6 +19,8 @@ from .models import Document, DocumentChunk, Entity, EntitySource, LegalInstrume
 LEGAL_TYPES = {"legal", "regulation", "contract"}
 # Part of every cached report's fingerprint: bump it when scoring changes so stored reports are rebuilt.
 SCORING_VERSION = 4
+# Documents whose rows are held in memory at once while a Knowledge Base report is built.
+REPORT_BATCH_SIZE = 200
 WEIGHTS = {"content": 20, "structure": 15, "metadata": 20, "retrieval": 20, "citation": 20, "graph": 5}
 # A field whose answer is settled: a usable value, or an absence a person confirmed or a full read found.
 # A blocked value kept from an older source version is not usable, so it does not count.
@@ -309,22 +311,19 @@ def build_document_quality_report(db: Session, document: Document, *, include_pa
     return build_document_quality_reports(db, [document], include_page_details=include_page_details)[document.id]
 
 
-def build_knowledge_base_quality_report(db: Session, knowledge_base_id: str, *, limit: int = 50,
-                                        offset: int = 0) -> dict[str, Any]:
-    """Aggregate every active document's readiness using an equal-weight mean."""
+def _quality_rows(db: Session, document_ids: list[str]) -> list[dict[str, Any]]:
+    """Score one batch, commit its cached reports and return small rows in the order of document_ids."""
     documents = db.query(Document).options(load_only(
         Document.id, Document.title, Document.original_filename, Document.mime_type, Document.storage_path,
         Document.status, Document.checksum_sha256, Document.indexed_at, Document.document_type,
         Document.metadata_revision, Document.metadata_status, Document.metadata_template_fields,
         Document.document_metadata, Document.metadata_observations, Document.legal_metadata,
         Document.quality_report, Document.quality_fingerprint, Document.quality_evaluated_at,
-    )).filter(
-        Document.knowledge_base_id == knowledge_base_id,
-        Document.live(),
-    ).order_by(Document.created_at.desc()).all()
+    )).filter(Document.id.in_(document_ids), Document.live()).all()
+    position = {document_id: index for index, document_id in enumerate(document_ids)}
+    documents.sort(key=lambda document: position[document.id])
     reports = build_document_quality_reports(db, documents, include_page_details=False, use_cache=True)
-    dimensions = ("content", "structure", "metadata", "retrieval", "citation", "graph")
-    document_rows = [{
+    rows = [{
         "document_id": document.id,
         "title": document.title or document.original_filename,
         "original_filename": document.original_filename,
@@ -337,6 +336,27 @@ def build_knowledge_base_quality_report(db: Session, knowledge_base_id: str, *, 
         "warnings": reports[document.id]["warnings"],
         "evaluated_at": reports[document.id]["evaluated_at"],
     } for document in documents]
+    db.commit()
+    for document in documents:
+        db.expunge(document)
+    return rows
+
+
+def build_knowledge_base_quality_report(db: Session, knowledge_base_id: str, *, limit: int = 50,
+                                        offset: int = 0) -> dict[str, Any]:
+    """Aggregate every active document's readiness using an equal-weight mean.
+
+    Documents are read and saved in batches: metadata and template snapshots average about 200 KB per document
+    in memory, so loading a 10,000-document Knowledge Base at once took 2 GB and the kernel killed the api.
+    Each batch commits its cached reports, so an interrupted build resumes where it stopped.
+    """
+    document_ids = [row[0] for row in db.query(Document.id).filter(
+        Document.knowledge_base_id == knowledge_base_id, Document.live(),
+    ).order_by(Document.created_at.desc())]
+    dimensions = ("content", "structure", "metadata", "retrieval", "citation", "graph")
+    document_rows: list[dict[str, Any]] = []
+    for start in range(0, len(document_ids), REPORT_BATCH_SIZE):
+        document_rows.extend(_quality_rows(db, document_ids[start:start + REPORT_BATCH_SIZE]))
     count = len(document_rows)
     status_counts = {status: sum(row["status"] == status for row in document_rows) for status in (
         "not_queryable", "needs_review", "ai_ready", "verified",

@@ -2911,8 +2911,14 @@ def record_mcp_tool_audit(db: Session, token: TokenKey, request_id: Any, name: s
     db.commit()
 
 
+async def request_body(request: Request) -> bytes:
+    return await request.body()
+
+
+# A plain def, so FastAPI runs it in the thread pool: a search blocks on SQL and model calls for seconds, and on
+# the event loop it stopped every other request, including the ones waiting to give back a pooled connection.
 @app.post("/mcp")
-async def mcp(request: Request, db: Session = Depends(get_db)):
+def mcp(request: Request, raw_body: bytes = Depends(request_body), db: Session = Depends(get_db)):
     request_id = None
     token = None
     deadline_token = None
@@ -2921,7 +2927,7 @@ async def mcp(request: Request, db: Session = Depends(get_db)):
     tool_name = None
     tool_arguments: dict[str, Any] = {}
     try:
-        body: dict[str, Any] = await request.json(); request_id = body.get("id")
+        body: dict[str, Any] = json.loads(raw_body); request_id = body.get("id")
         token = bearer_token(request, db); mcp_limiter.acquire(token); acquired = True
         deadline_token = set_deadline(token.query_timeout_seconds)
         method, params = body.get("method"), body.get("params", {})

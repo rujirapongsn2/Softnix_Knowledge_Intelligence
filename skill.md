@@ -33,7 +33,9 @@ For every factual claim:
 ## MCP tools
 
 - `search_knowledge` — primary tool for grounded answers; returns an answer,
-  structured results, citations and retrieval metadata.
+  structured results, citations and retrieval metadata. Set
+  `response_mode: "evidence"` when you write the final answer yourself; see
+  Evidence mode below.
 - `find_entities` — resolve entities by name or alias within token scope.
 - `analyze_relationships` — inspect verified/manual relationships in scope.
 - `analyze_impact` — calculate bounded direct and indirect impact in scope.
@@ -43,9 +45,26 @@ For every factual claim:
 - `resolve_legal_context` — resolve the applicable legal instrument/provision
   and effective version when a legal or time-sensitive question is asked.
 - `get_legal_instrument` — inspect instrument identity, family, provenance,
-  status and reviewed relations.
+  status and reviewed relations. Its `instrument_id` also accepts the
+  `document_id` of a search source.
 - `get_provision_history` — compare a provision across document-scoped legal
   versions without merging identical provision numbers from different files.
+
+## Evidence mode
+
+`response_mode: "evidence"` returns the same sources several seconds sooner,
+without an answer written by the server. When you use it:
+
+- Write the answer only from the source excerpts, with `[S#]` next to each claim.
+- Check that the excerpts really answer the question. `insufficient_evidence` is
+  false whenever any source was found, so if they do not answer it, say that the
+  information is not available in the connected Knowledge Base.
+- Tell the user about every entry in `warnings`.
+- When `metadata.answer_origin` is `"registry"`, the server answered from its
+  document or legal registry. Use that `answer`: it can hold findings that no
+  source repeats, such as a provision with no recorded amendment.
+
+Leave `response_mode` out when you pass the server's `answer` on unchanged.
 
 ## Workflow
 

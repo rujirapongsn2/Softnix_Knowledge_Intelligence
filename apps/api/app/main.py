@@ -50,7 +50,7 @@ from .security import INGEST_SCOPE, assert_kb_access, assert_kb_edit, can_edit_k
 from .job_queue import lock_knowledge_base_graph, release_if_stale
 from .error_timeline import RANGES as TIMELINE_RANGES, error_timeline
 from .ingest_contract import INGEST_MAX_BATCH_FILES, LIST_MAX_LIMIT, LOOKUP_MAX_ITEMS, error_catalog, error_code_info, limits_view, queue_view, waiting_view
-from .services import DEFAULT_RETRIEVAL_CONFIG, DocumentExists, analyze_impact, apply_answer_reference_contract, build_document_inventory_result, build_query_result, build_retrieval_plan, create_document_job, create_entity, create_relationship, enrich_sources_with_file_links, entity_graph, process_next_job, public_document_base_url, queue_embedding_reindex, reference_file_available, reference_pdf_available, refresh_saved_answer_citations, resolve_entity, sanitize_source_reference_urls, sync_document_metadata_graph, sync_document_metadata_values, sync_legal_document_graph, sync_legal_instrument_relation_review, sync_lightrag_document_graph
+from .services import DEFAULT_RETRIEVAL_CONFIG, DocumentExists, analyze_impact, apply_answer_reference_contract, build_document_inventory_result, build_query_result, build_retrieval_plan, create_document_job, create_entity, create_relationship, enrich_sources_with_file_links, entity_graph, evidence_text, process_next_job, public_document_base_url, queue_embedding_reindex, reference_file_available, reference_pdf_available, refresh_saved_answer_citations, resolve_entity, sanitize_source_reference_urls, sync_document_metadata_graph, sync_document_metadata_values, sync_legal_document_graph, sync_legal_instrument_relation_review, sync_lightrag_document_graph
 
 logger = logging.getLogger(__name__)
 
@@ -2837,22 +2837,26 @@ def list_mcp_activity(limit: int = 50, _: User = Depends(require_admin), db: Ses
              "metadata": row.metadata_json, "created_at": row.created_at} for row in rows]
 
 
+INSTRUMENT_ID_SCHEMA = {"type": "string", "description": "A legal instrument id, or the document_id of a search_knowledge source."}
 MCP_TOOLS = [
     {"name": "describe_knowledge_schema", "description": "Discover authorized metadata templates, typed filter operators, and paginated coverage. Unknown metadata does not mean no matching documents.", "inputSchema": {"type": "object", "additionalProperties": False, "properties": {"offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}}},
-    {"name": "search_knowledge", "description": "Search knowledge bases with automatic retrieval planning. Returns ski.answer.v1 structuredContent with answer, claims, references, and backward-compatible sources. Each reference includes ski.quality.v1; never use not_queryable evidence and disclose warnings for needs_review evidence. Each source's metadata_provenance gives every metadata value a trust: use verified and auto_verified values freely, say so when an answer rests on an unverified value, and never rely on a blocked one.", "inputSchema": QueryRequest.model_json_schema()},
+    {"name": "search_knowledge", "description": "Search knowledge bases with automatic retrieval planning. Set response_mode to \"evidence\" when you write the final answer yourself; it is several seconds faster. Returns ski.answer.v1 structuredContent with answer, claims, references, and backward-compatible sources. Each reference includes ski.quality.v1; never use not_queryable evidence and disclose warnings for needs_review evidence. Each source's metadata_provenance gives every metadata value a trust: use verified and auto_verified values freely, say so when an answer rests on an unverified value, and never rely on a blocked one.", "inputSchema": QueryRequest.model_json_schema()},
     {"name": "document_inventory_summary", "description": "Count and group non-deleted documents from the scoped document and legal registries", "inputSchema": DocumentInventoryRequest.model_json_schema()},
     {"name": "find_entities", "description": "Find entities by name or alias", "inputSchema": {"type": "object", "properties": {"search_text": {"type": "string"}}, "required": ["search_text"]}},
     {"name": "analyze_relationships", "description": "Analyze entity relationships", "inputSchema": {"type": "object", "properties": {"subjects": {"type": "array"}, "question": {"type": "string"}}, "required": ["subjects", "question"]}},
     {"name": "analyze_impact", "description": "Analyze direct and indirect impact", "inputSchema": ImpactRequest.model_json_schema()},
     {"name": "get_sources", "description": "Retrieve the ski.answer.v1 answer, claims, references, quality signals, and backward-compatible sources for a saved result", "inputSchema": {"type": "object", "properties": {"result_id": {"type": "string"}}, "required": ["result_id"]}},
     {"name": "resolve_legal_context", "description": "Resolve the in-force legal instruments and provisions relevant to a query within this MCP key's scope", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "minLength": 1, "maxLength": 10000}, "as_of_date": {"type": "string", "format": "date"}, "include_historical": {"type": "boolean"}}, "required": ["query"]}},
-    {"name": "get_legal_instrument", "description": "Get one legal instrument, its family and reviewed cross-document relations", "inputSchema": {"type": "object", "properties": {"instrument_id": {"type": "string"}}, "required": ["instrument_id"]}},
-    {"name": "get_provision_history", "description": "List document versions containing a legal provision, scoped to the MCP key", "inputSchema": {"type": "object", "properties": {"instrument_id": {"type": "string"}, "provision_number": {"type": "string", "maxLength": 120}}, "required": ["instrument_id", "provision_number"]}},
+    {"name": "get_legal_instrument", "description": "Get one legal instrument, its family and reviewed cross-document relations", "inputSchema": {"type": "object", "properties": {"instrument_id": INSTRUMENT_ID_SCHEMA}, "required": ["instrument_id"]}},
+    {"name": "get_provision_history", "description": "List document versions containing a legal provision, scoped to the MCP key", "inputSchema": {"type": "object", "properties": {"instrument_id": INSTRUMENT_ID_SCHEMA, "provision_number": {"type": "string", "maxLength": 120}}, "required": ["instrument_id", "provision_number"]}},
 ]
 
 
 def _mcp_scoped_instrument(db: Session, token: TokenKey, instrument_id: str, effective_kb_ids: list[str]) -> LegalInstrument:
-    instrument = db.get(LegalInstrument, instrument_id)
+    """Find an instrument by its own id or by its document's: search sources and resolve_legal_context give document ids."""
+    instrument = db.get(LegalInstrument, instrument_id) or db.query(LegalInstrument).join(
+        Document, Document.id == LegalInstrument.document_id,
+    ).filter(LegalInstrument.document_id == instrument_id, Document.live()).first()
     if not instrument or instrument.knowledge_base_id not in set(effective_kb_ids):
         raise HTTPException(404, {"code": "LEGAL_INSTRUMENT_NOT_FOUND", "message": "Legal instrument is not available in this MCP scope.", "retryable": False})
     return instrument
@@ -3018,13 +3022,13 @@ def mcp(request: Request, raw_body: bytes = Depends(request_body), db: Session =
                     raise HTTPException(422, {"code": "PROVISION_NUMBER_REQUIRED", "message": "provision_number is required", "retryable": False})
                 family_rows = db.query(LegalInstrument).filter_by(knowledge_base_id=instrument.knowledge_base_id, family_id=instrument.family_id).order_by(LegalInstrument.effective_from).all() if instrument.family_id else [instrument]
                 document_ids = [row.document_id for row in family_rows]
-                entities = db.query(Entity).filter(Entity.knowledge_base_id == instrument.knowledge_base_id, Entity.entity_type == "Provision", Entity.deleted_at.is_(None)).all()
-                family_doc_ids = set(document_ids)
+                entities = db.query(Entity).filter(
+                    Entity.knowledge_base_id == instrument.knowledge_base_id, Entity.entity_type == "Provision", Entity.deleted_at.is_(None),
+                    or_(*[Entity.identity_key.contains(f":provision:{doc_id}:", autoescape=True) for doc_id in document_ids]),
+                ).all()
                 matched_entities = []
                 for row in entities:
                     attrs = row.attributes or {}
-                    if not any(f":provision:{doc_id}:" in row.identity_key for doc_id in family_doc_ids):
-                        continue
                     if not provision_number_matches(number, str(attrs.get("provision_number") or "")):
                         continue
                     matched_entities.append(EntityOut.model_validate(row).model_dump())
@@ -3041,7 +3045,7 @@ def mcp(request: Request, raw_body: bytes = Depends(request_body), db: Session =
                                   retrieval_plan=result.get("metadata", {}).get("retrieval_plan"),
                                   effective_kb_ids=effective_kb_ids)
             result.setdefault("request_id", request_id)
-            result = {"content": [{"type": "text", "text": result.get("answer") or result.get("text", "Structured knowledge result available.")}], "structuredContent": result}
+            result = {"content": [{"type": "text", "text": evidence_text(result, str(arguments.get("query", ""))) or result.get("answer") or result.get("text", "Structured knowledge result available.")}], "structuredContent": result}
         else: return mcp_error(request_id, "MCP_METHOD_NOT_FOUND", "Method not found")
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
     except HTTPException as exc:

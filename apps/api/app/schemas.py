@@ -420,7 +420,12 @@ class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=10_000)
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=100)
     filters: QueryFilters = Field(default_factory=QueryFilters)
-    response_mode: Literal["evidence", "answer", "both"] = "both"
+    response_mode: Literal["evidence", "answer", "both"] = Field(default="both", description=(
+        "Use \"evidence\" when you write the final answer yourself: it returns the same sources several seconds sooner, without "
+        "a server-written answer. Answer only from the source excerpts, cite their [S#] next to each claim and report the "
+        "warnings. insufficient_evidence is then true only when nothing was found, so decide whether the excerpts answer the "
+        "question and say so when they do not. Document counts and direct legal-registry lookups still return a finished answer "
+        "(metadata.answer_origin is \"registry\"): use that answer, because it can hold findings no source repeats. \"answer\" and \"both\" add a cited answer written by the server."))
     max_sources: int = Field(default=10, ge=1, le=20)
     language: str = "auto"
 
